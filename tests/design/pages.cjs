@@ -32,7 +32,19 @@ async function rangeSelect(page, failures) {
     });
     await page.click('#range-1');
     await new Promise(resolve => setTimeout(resolve, 150));
-    if (!(await state()).model.includes('901')) { failures.push('/files: range fixture not bound to wire:model'); return; }
+    if (!(await state()).model.includes('901')) {
+        // Diagnose: what sits on top of the box where Chrome clicked, and what the page holds.
+        const why = await page.evaluate(() => {
+            const box = document.getElementById('range-1');
+            const r = box.getBoundingClientRect();
+            const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+            return {checked: box.checked, rect: [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)],
+                top: top ? top.tagName.toLowerCase() + '#' + top.id + '.' + [...top.classList].join('.') : null, scrollY};
+        });
+        failures.push('/files: range fixture not bound to wire:model ' + JSON.stringify(why));
+        await page.evaluate(() => document.getElementById('range-fixture').remove());
+        return;
+    }
     await page.keyboard.down('Shift');
     await page.click('#range-4');
     await page.keyboard.up('Shift');
