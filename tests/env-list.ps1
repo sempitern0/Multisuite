@@ -2,6 +2,7 @@
 # with each template's purpose, and never prints values.
 $ErrorActionPreference = 'Stop'
 $source = Split-Path -Parent $PSScriptRoot
+$here = Get-Location
 $temp = Join-Path ([System.IO.Path]::GetTempPath()) ('env-list-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path (Join-Path $temp 'scripts'), (Join-Path $temp 'app') | Out-Null
 try {
@@ -16,5 +17,6 @@ try {
   if ($out -match 'do-not-print') { throw 'env-list printed a value' }
   Write-Host 'PASS Windows env-list reports files without values'
 } finally {
+  Set-Location $here # The script moves to its own root; leave the folder before removing it.
   if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force }
 }
