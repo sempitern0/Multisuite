@@ -130,9 +130,9 @@ with tempfile.TemporaryDirectory(prefix="downloads-ci-") as directory:
         media = Path(directory) / "media"
         media.mkdir()
         os.chmod(media, 0o777)
-        run("docker", "run", "--rm", "--entrypoint", "ffmpeg", "-v", str(media) + ":/out", image, "-loglevel", "error",
+        run("docker", "run", "--rm", "--user", "%d:%d" % (os.getuid(), os.getgid()), "--entrypoint", "ffmpeg",
+            "-v", str(media) + ":/out", image, "-loglevel", "error",
             "-f", "lavfi", "-i", "testsrc=duration=1:size=64x64:rate=10", "-pix_fmt", "yuv420p", "/out/sample.mp4")
-        os.chmod(media / "sample.mp4", 0o644)
         run("docker", "run", "-d", "--name", fixture, "--network", project + "_default", "--network-alias", "fixture",
             "-v", str(media) + ":/usr/share/nginx/html:ro", "nginx:1.27-alpine")
         status, _, body = request(base + "/add", cookie="valid", json_body={"url": "http://fixture/sample.mp4", "quality": "best"})
