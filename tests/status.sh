@@ -86,4 +86,14 @@ DOCKER
 PATH="$temp/bin:$PATH" sh "$temp/project/scripts/status.sh" > "$temp/stop"
 grep -q 'service not running' "$temp/stop"
 if grep -q 'https://videoapp.test' "$temp/stop"; then echo 'Status advertised stopped HTTPS GUI' >&2; exit 1; fi
-echo 'PASS Foundry status URLs, secret redaction and stopped-service behavior'
+grep -q 'Docker is unavailable' "$temp/stop"
+# The engine answers but the Compose files do not render (for example a broken overlay).
+cat > "$temp/bin/docker" <<'DOCKER'
+#!/bin/sh
+[ "$1" = info ] && exit 0
+exit 1
+DOCKER
+PATH="$temp/bin:$PATH" sh "$temp/project/scripts/status.sh" > "$temp/invalid"
+grep -q 'Compose files do not render' "$temp/invalid"
+if grep -q 'Docker is unavailable' "$temp/invalid"; then echo 'Status blamed Docker for a Compose error' >&2; exit 1; fi
+echo 'PASS Foundry status URLs, secret redaction, stopped Docker and broken Compose'

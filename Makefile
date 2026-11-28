@@ -2,6 +2,7 @@
 ifeq ($(OS),Windows_NT)
 SETUP_SCRIPT := powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/setup.ps1
 BACKUP_SCRIPT := powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/backup.ps1
+BACKUP_VERIFY_SCRIPT = powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/backup-verify.ps1 $(if $(FILE),-Path "$(FILE)")
 RESET_SCRIPT := powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/reset-project.ps1
 HTTPS_SCRIPT := powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/https-setup.ps1
 STATUS_SCRIPT := powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/status.ps1
@@ -17,6 +18,7 @@ else
 SHELL := /bin/sh
 SETUP_SCRIPT := sh scripts/setup.sh
 BACKUP_SCRIPT := sh scripts/backup.sh
+BACKUP_VERIFY_SCRIPT = sh scripts/backup-verify.sh $(FILE)
 RESET_SCRIPT := sh scripts/reset-project.sh
 HTTPS_SCRIPT := sh scripts/https-setup.sh
 STATUS_SCRIPT := sh scripts/status.sh
@@ -114,10 +116,7 @@ DC := docker compose $(DC_FILES)
 DEV_BOOTSTRAP ?= 1
 BOOTSTRAP_STEP := $(if $(filter 1,$(DEV_BOOTSTRAP)),$(DC) exec -T app php artisan portal:dev-bootstrap)
 STARTER ?=
-# Explicit all-profiles stop also removes containers started manually through a
-# profile not included in the current .env.
-ALL_PROFILES := --profile dev --profile tools --profile workers --profile scheduler --profile redis --profile https --profile postgres --profile mariadb --profile mysql --profile phpmyadmin --profile mailpit --profile pgweb --profile adminer
-.PHONY: nas-discover nas-apply nas-backup nas-backup-verify nas-backup-restore nas-backup-snapshots music-up music-stop music-status music-logs music-config reading-up reading-stop reading-status reading-logs reading-config help check status doctor host-config setup reconfigure up up-detached up-wait up-logs start stop restart down build images rebuild ps logs shell artisan composer npm migrate test lint backup env-sync https-setup reset-project worker scheduler redis config
+.PHONY: nas-discover nas-apply nas-backup nas-backup-verify nas-backup-restore nas-backup-snapshots music-up music-stop music-status music-logs music-config reading-up reading-stop reading-status reading-logs reading-config help check status doctor host-config setup reconfigure up up-detached up-wait up-logs start stop restart down build images rebuild ps logs shell artisan composer npm migrate test lint backup backup-verify env-sync https-setup reset-project worker scheduler redis config
 
 help:
 	@echo "Laravel Foundry - self-hosted Laravel environments with Docker Compose"
@@ -141,7 +140,7 @@ help:
 	@echo "Real disks:  make nas-discover | nas-apply TARGETS='/mnt/disk1' (Linux server)"
 	@echo "NAS backup:  make nas-backup | nas-backup-verify | nas-backup-snapshots | nas-backup-restore TARGET=/empty/dir"
 	@echo "Bootstrap:   migrations + unset limits after up/start; DEV_BOOTSTRAP=0 skips"
-	@echo "Operations:  make env-list | env-sync | backup | https-setup | reset-project"
+	@echo "Operations:  make env-list | env-sync | backup | backup-verify | https-setup | reset-project"
 	@echo ""
 	@echo "WARNING: reset-project removes generated app files and Docker volumes."
 
@@ -292,6 +291,10 @@ endif
 
 restart: stop start
 
+# Every profile ("*"), so containers started through a profile missing from .env are removed too
+# (also in the music and reading stacks). Set through the environment: no shell quoting or
+# globbing differences between sh and cmd. Same rule as Laravel Foundry.
+down: export COMPOSE_PROFILES := *
 down:
 ifeq ($(VIDEO_AUTO),1)
 	@$(VIDEO_DC) down
@@ -308,7 +311,7 @@ endif
 ifeq ($(READING_AUTO),1)
 	@$(READING_DC) down
 endif
-	@$(DC) $(ALL_PROFILES) down --remove-orphans
+	@$(DC) down --remove-orphans
 
 # Build explicit image targets; do not force Vite/HMR when HTTPS was selected.
 build: setup
@@ -376,6 +379,11 @@ redis:
 
 backup:
 	$(BACKUP_SCRIPT)
+
+# Restore rehearsal of a local dump in a throwaway PostgreSQL (docs/STORAGE.md):
+# make backup-verify [FILE=backups/postgres-DATE.dump]. NAS copies: make nas-backup-verify.
+backup-verify:
+	@$(BACKUP_VERIFY_SCRIPT)
 
 env-sync:
 	@$(DC) run --rm --no-deps composer php /opt/letsgo/env-sync.php --root-only

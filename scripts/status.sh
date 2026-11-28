@@ -35,6 +35,8 @@ running=''
 if docker compose ps --services --status running >/dev/null 2>&1; then
   running=$(docker compose ps --services --status running 2>/dev/null)
   status=available
+elif docker info >/dev/null 2>&1; then
+  status=invalid  # the engine answers but this project's Compose files do not render
 else
   status=unavailable
 fi
@@ -43,7 +45,7 @@ section() { printf '\n%s-- %s ------------------------------------------------%s
 item() { printf '  %-20s %s\n' "$1" "$2"; }
 service() {
   if active "$1"; then state="${green}[OK] running${reset}"
-  elif [ "$status" = unavailable ]; then state="${yellow}[?] unknown${reset}"
+  elif [ "$status" != available ]; then state="${yellow}[?] unknown${reset}"
   else state="${yellow}[--] stopped${reset}"; fi
   printf '  %-23s %s\n' "$2" "$state"
 }
@@ -72,7 +74,7 @@ stack_exists() { [ -n "$(container_ids "$1" "${2:-}")" ]; }
 entry_running() { stack_running "$1" "$2" || { ! stack_exists "$1" "$2" && stack_running "$1" "$3"; }; }
 nas_link() {
   if [ "$3" = yes ]; then printf '  %-20s %s%s%s\n' "$1" "$green" "$2" "$reset"
-  elif [ "$status" = unavailable ]; then printf '  %-20s %s[?] unknown%s\n' "$1" "$yellow" "$reset"
+  elif [ "$status" != available ]; then printf '  %-20s %s[?] unknown%s\n' "$1" "$yellow" "$reset"
   else printf '  %-20s %s[--] stopped%s  %s(%s)%s\n' "$1" "$yellow" "$reset" "$dim" "$4" "$reset"; fi
 }
 nas_services() {
@@ -147,7 +149,8 @@ if [ "$https" = 1 ]; then https_label=enabled; else https_label=disabled; fi
 item 'HTTPS' "$https_label"
 item 'Profiles' "$profiles"
 section 'SERVICES'
-[ "$status" = available ] || printf '  %sDocker is unavailable; service status cannot be verified.%s\n' "$yellow" "$reset"
+[ "$status" != unavailable ] || printf '  %sDocker is unavailable; service status cannot be verified.%s\n' "$yellow" "$reset"
+[ "$status" != invalid ] || printf '  %sDocker runs, but the Compose files do not render: run make config.%s\n' "$yellow" "$reset"
 service app 'Laravel PHP'
 service web 'Nginx'
 [ "$https" = 1 ] && service caddy-local 'HTTPS Caddy'

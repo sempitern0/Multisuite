@@ -285,6 +285,12 @@ jobs:
           docker compose run --rm --no-deps --entrypoint php app -r 'exit(extension_loaded("redis") ? 0 : 1);'
           docker compose run --rm --no-deps --user 0:0 composer sh -ec 'chown "$DEV_UID:$DEV_GID" /var/www/html/vendor /var/www/html/node_modules /tmp/npm-cache /tmp/composer'
           docker compose run --rm --no-deps composer sh -ec 'php -v && composer --version && node --version && npm --version && touch /var/www/html/node_modules/.cache-write-test && touch /tmp/npm-cache/.cache-write-test && touch /tmp/composer/.cache-write-test'
+      - name: Lockfile PHP platform against the runtime image
+        # The tooling image has the PHP version and extensions of PHP-FPM; a composer.lock resolved
+        # on another PHP fails here instead of at release time (Laravel Foundry's make app-check).
+        run: docker compose run --rm --no-deps composer composer check-platform-reqs --lock --no-interaction
+      - name: Rehearse local PostgreSQL restores (good, truncated and non-dump files)
+        run: sh tests/backup-verify.sh
       - name: Forbid attribute-preserving copy onto Docker Desktop bind mounts
         run: |
           if grep -Eq '^[[:space:]]*cp[[:space:]]+-a([[:space:]]|$)' scripts/checkout-starter.sh; then
@@ -363,6 +369,9 @@ jobs:
       - name: Execute status summary in Windows PowerShell 5.1
         shell: powershell
         run: ./tests/status.ps1
+      - name: Restore rehearsal failure paths on Windows PowerShell 5.1
+        shell: powershell
+        run: ./tests/backup-verify.ps1
       - name: Test private network commands
         run: ./tests/vpn.ps1
       - name: Test environment index

@@ -49,6 +49,17 @@ try {
         }
     }
 } catch { $hasDockerStatus = $false }
+# Distinguish a stopped engine from Compose files that do not render: the engine answers
+# `docker info` in the second case.
+$composeInvalid = $false
+if (-not $hasDockerStatus) {
+    $previous = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'  # Windows PowerShell 5.1 turns native stderr into errors.
+        & docker info 2>$null | Out-Null
+        $composeInvalid = ($LASTEXITCODE -eq 0)
+    } catch { $composeInvalid = $false } finally { $ErrorActionPreference = $previous }
+}
 # Compose JSON contains per-service health information on current Docker versions.
 # The running list remains a compatibility fallback for older Compose versions.
 $health = @{}
@@ -90,7 +101,9 @@ function Item([string]$Label,[string]$Value) {
 function Show-Service([string]$Name,[string]$Label) {
     $state = 'OFF     stopped'
     $color = 'DarkYellow'
-    if (-not $hasDockerStatus) {
+    if ($composeInvalid) {
+        $state = 'UNKNOWN Compose files do not render'; $color = 'Yellow'
+    } elseif (-not $hasDockerStatus) {
         $state = 'UNKNOWN Docker unavailable'; $color = 'Yellow'
     } elseif (Active $Name) {
         $state = 'OK      running'; $color = 'Green'
@@ -253,7 +266,9 @@ Item 'HTTPS' $(if ($https) { 'enabled' } else { 'disabled' })
 Item 'Profiles' $profiles
 
 Section 'Services'
-if (-not $hasDockerStatus) {
+if ($composeInvalid) {
+    Write-Host '  [WARN] Docker runs, but the Compose files do not render. Run make config.' -ForegroundColor Yellow
+} elseif (-not $hasDockerStatus) {
     Write-Host '  [WARN] Docker status is unavailable. Start Docker and run make status again.' -ForegroundColor Yellow
 }
 Show-Service 'app' 'Laravel (PHP-FPM)'
