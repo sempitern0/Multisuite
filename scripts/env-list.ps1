@@ -8,7 +8,8 @@ foreach ($template in $templates) {
     if (-not (Test-Path -LiteralPath $template)) { continue }
     $file = $template.Substring(0, $template.Length - '.example'.Length)
     $state = if (Test-Path -LiteralPath $file) { 'creado' } else { 'sin crear' }
-    $first = [System.IO.File]::ReadLines((Resolve-Path -LiteralPath $template)) | Select-Object -First 1
+    # Get-Content closes the file; ReadLines | Select-Object -First 1 would leave it locked on Windows.
+    $first = Get-Content -LiteralPath $template -TotalCount 1 -Encoding UTF8
     $purpose = if ($first -match '^# \S+ \S (.+)$') { $Matches[1] } else { '(sin descripcion)' }
     '{0,-22} {1,-10} {2}' -f $file, $state, $purpose
 }
