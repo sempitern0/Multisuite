@@ -53,6 +53,7 @@ Para cada uno: licencia, mantenimiento, consumo, autenticación, puertos, volúm
 - [ ] Release adaptada: variables completas, imágenes fijadas, datos separados por entorno; servicios tras entrada privada sin herramientas de desarrollo.
 - [ ] Copia programada fuera del host con restauración ensayada (S05.1 ya implementado).
 - [ ] Piloto con dos personas y dispositivos; medir disco/CPU/RAM/tráfico.
+- [ ] Primer `make up`/`make build` en un clon nuevo: `DC_FILES` se calcula al leer el Makefile, antes de que `environment.sh` genere `compose.override.yaml`, así que las órdenes `$(DC)` de esa primera ejecución no lo incluyen (se corrige solo en la siguiente). Resolverlo como en Laravel Foundry (`scripts/compose.sh`, lista calculada al ejecutar cada orden).
 
 ## Mis archivos y almacenamiento
 - [ ] Mover archivos y carpetas entre carpetas.

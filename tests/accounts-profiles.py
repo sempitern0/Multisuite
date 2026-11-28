@@ -44,3 +44,14 @@ assert integrated["music-gateway"]["ports"][0]["host_ip"] == "127.0.0.1"
 assert integrated["music-gateway"]["ports"][0]["target"] == 8080
 assert "music-gateway" not in music_config(False)["services"]
 print("Integrated music publishes only the gateway; standalone stack is preserved.")
+
+# make down and reset-project tear down every profile ("*"), not a hand-kept list that drifts
+# from compose.yaml (same rule as Laravel Foundry).
+make = (root / "Makefile").read_text(encoding="utf-8")
+assert "down: export COMPOSE_PROFILES := *" in make
+for script in ("Makefile", "scripts/reset-project.sh", "scripts/reset-project.ps1"):
+    text = (root / script).read_text(encoding="utf-8")
+    assert "--profile workers --profile" not in text and "--profile dev --profile" not in text \
+        and "'dev','workers'" not in text, script + " keeps a fixed profile list"
+assert "--profile '*' down --volumes" in (root / "scripts/reset-project.sh").read_text()
+print("Teardown covers every Compose profile.")

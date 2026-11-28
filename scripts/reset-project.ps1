@@ -32,11 +32,8 @@ try {
         throw 'Cancelled without removing the project.'
     }
 
-    $profiles = @('dev','workers','scheduler','redis','https','pgweb','adminer','mariadb','mysql','phpmyadmin','postgres','mailpit','tools')
-    $args = @()
-    foreach ($profile in $profiles) { $args += @('--profile', $profile) }
-    $args += @('down', '--volumes', '--remove-orphans')
-    & docker compose @args
+    # Every profile ('*'), not a hand-kept list that drifts from compose.yaml.
+    & docker compose --profile '*' down --volumes --remove-orphans
     if ($LASTEXITCODE -ne 0) {
         throw "docker compose down failed ($LASTEXITCODE). No local files were removed."
     }
