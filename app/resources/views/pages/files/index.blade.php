@@ -111,6 +111,38 @@ new #[Title('Mis archivos')] class extends Component {
         ];
     }
 
+    /**
+     * Access panel: the person's connected folders and their folder tree, with the branch of the
+     * current folder open. Only their own folders (owner-scoped query), depth bounded like the tree.
+     *
+     * @return array{connected: list<array<string, mixed>>, folders: list<array<string, mixed>>}
+     */
+    #[Computed]
+    public function navigation(): array
+    {
+        $folders = Folder::where('user_id', Auth::id())->orderBy('name')->get(['id', 'parent_id', 'name', 'media_link']);
+        $children = $folders->groupBy(fn (Folder $folder): int => $folder->parent_id ?? 0);
+        $branch = array_map(fn (Folder $folder): int => $folder->id, app(PersonalFiles::class)->breadcrumbs($this->folder));
+        $node = function (Folder $folder, int $depth) use (&$node, $children, $branch): array {
+            $kids = $depth < PersonalFiles::MAX_DEPTH ? ($children[$folder->id] ?? collect()) : collect();
+
+            return [
+                'name' => $folder->name,
+                'href' => route('files.folder', $folder),
+                'icon' => $folder->isConnected() ? ConnectedFolders::definition($folder->media_link)['icon'] : 'folder',
+                'current' => $folder->id === $this->folderId,
+                'open' => in_array($folder->id, $branch, true), // Ancestors of the current folder and itself.
+                'children' => $kids->map(fn (Folder $child): array => $node($child, $depth + 1))->values()->all(),
+            ];
+        };
+        $top = $children[0] ?? collect();
+
+        return [
+            'connected' => $top->filter->isConnected()->map(fn (Folder $folder): array => $node($folder, 1))->values()->all(),
+            'folders' => $top->reject->isConnected()->map(fn (Folder $folder): array => $node($folder, 1))->values()->all(),
+        ];
+    }
+
     /** @return array{folders: \Illuminate\Support\Collection<int, Folder>, entries: \Illuminate\Support\Collection<int, \App\Models\UserFile>} */
     private function browse(PersonalFiles $files): array
     {
@@ -330,16 +362,22 @@ new #[Title('Mis archivos')] class extends Component {
             {{ $folder->assistant_excluded ? 'Quitar exclusión de contenido en esta carpeta' : 'Excluir contenido de esta carpeta y subcarpetas del asistente' }}
         </x-ui::button>
     @endif
-    @if ($this->connection)
-        @php
-            $serviceName = config('portal.services.'.$this->connection['service'].'.name');
-        @endphp
-        <x-ui::notice>
-            Lo que subas aquí aparece en {{ $serviceName }}, en «{{ $this->connection['library'] }}», y solo lo ves tú. Para que {{ $serviceName }} pueda leerlos, los archivos de esta carpeta no se cifran.
-        </x-ui::notice>
-    @endif
-
+    @php
+        $nav = $this->navigation;
+    @endphp
+    <x-ui::split>
+    <x-slot:aside>
+        <x-ui::folder-nav label="Carpetas" :home="route('files.index')" :home-current="$folder === null" :connected="$nav['connected']" :folders="$nav['folders']" />
+    </x-slot:aside>
     <x-ui::stack gap="lg">
+        @if ($this->connection)
+            @php
+                $serviceName = config('portal.services.'.$this->connection['service'].'.name');
+            @endphp
+            <x-ui::service-band :icon="$this->connection['icon']" :service="$serviceName" :href="route('services.open', $this->connection['service'])">
+                Lo que subas aquí aparece en «{{ $this->connection['library'] }}» y solo lo ves tú. Para que {{ $serviceName }} pueda leerlos, los archivos de esta carpeta no se cifran.
+            </x-ui::service-band>
+        @endif
         <x-pages::files.tabs active="files" />
 
         @if (! $l['enabled'])
@@ -411,8 +449,29 @@ new #[Title('Mis archivos')] class extends Component {
 
             @php
                 $where = fn (?int $folderId): string => $folderId === null ? 'Mis archivos' : ($l['paths'][$folderId] ?? '');
-                $emptyText = $l['searching'] || $kind !== '' ? 'Nada coincide con la búsqueda o el filtro.' : 'Esta carpeta está vacía. Sube archivos o arrástralos aquí.';
+                // At the root, folders linked to a service get their own larger tiles above the rest.
+                $showTiles = $folder === null && ! $l['searching'] && $kind === '';
+                $tiles = $showTiles ? $l['folders']->filter->isConnected() : collect();
+                $listFolders = $showTiles ? $l['folders']->reject->isConnected() : $l['folders'];
+                $listEmpty = $listFolders->isEmpty() && $l['entries']->isEmpty();
+                $emptyText = match (true) {
+                    $l['searching'] || $kind !== '' => 'Nada coincide con la búsqueda o el filtro.',
+                    $tiles->isNotEmpty() => 'Aún no tienes carpetas ni archivos propios aquí. Crea una carpeta o sube archivos.',
+                    default => 'Esta carpeta está vacía. Sube archivos o arrástralos aquí.',
+                };
             @endphp
+
+            @if ($tiles->isNotEmpty())
+                <x-ui::heading :level="3">Conectadas con servicios</x-ui::heading>
+                <x-ui::folder-tiles label="Carpetas conectadas con servicios">
+                    @foreach ($tiles as $child)
+                        @php($definition = \App\Services\Files\ConnectedFolders::definition($child->media_link))
+                        <x-ui::folder-tile wire:key="tile-{{ $child->id }}" :href="route('files.folder', $child)" :name="$child->name" :icon="$definition['icon']"
+                            :service="config('portal.services.'.$definition['service'].'.name')" :meta="$describe($l['summaries'][$child->id] ?? ['items' => 0, 'bytes' => 0])" />
+                    @endforeach
+                </x-ui::folder-tiles>
+                <x-ui::heading :level="3">Tus carpetas y archivos</x-ui::heading>
+            @endif
 
             <div class="ui-results" data-range-select>
             <x-ui::skeleton wire:loading.delay.flex wire:target="search,kind,sort,toggleDirection" />
@@ -421,7 +480,7 @@ new #[Title('Mis archivos')] class extends Component {
                     <x-slot:head>
                         <tr><th><x-ui::sr>Seleccionar</x-ui::sr></th><th>Nombre</th>@if ($l['searching'])<th>Ubicación</th>@endif<th>Tipo</th><th>Subido</th><th>Tamaño</th><th data-align="end"><x-ui::sr>Acciones</x-ui::sr></th></tr>
                     </x-slot:head>
-                    @foreach ($l['folders'] as $child)
+                    @foreach ($listFolders as $child)
                         <tr wire:key="folder-{{ $child->id }}">
                             <x-ui::td check><input type="checkbox" value="{{ $child->id }}" wire:model="selectedFolders" aria-label="Seleccionar carpeta {{ $child->name }}"></x-ui::td>
                             <x-ui::td><x-ui::entry :href="route('files.folder', $child)" :icon="$child->isConnected() ? \App\Services\Files\ConnectedFolders::definition($child->media_link)['icon'] : 'folder'" spa>{{ $child->name }}</x-ui::entry></x-ui::td>
@@ -446,15 +505,15 @@ new #[Title('Mis archivos')] class extends Component {
                             </x-ui::td>
                         </tr>
                     @endforeach
-                    @if ($empty)
+                    @if ($listEmpty)
                         <x-ui::table-empty :colspan="$l['searching'] ? 7 : 6">{{ $emptyText }}</x-ui::table-empty>
                     @endif
                 </x-ui::table>
-            @elseif ($empty)
+            @elseif ($listEmpty)
                 <x-ui::empty-state icon="folder" title="Sin elementos">{{ $emptyText }}</x-ui::empty-state>
             @else
                 <x-ui::file-grid :view="$l['view']" label="Contenido de la carpeta">
-                    @foreach ($l['folders'] as $child)
+                    @foreach ($listFolders as $child)
                         <x-ui::file-card wire:key="folder-{{ $child->id }}" :href="route('files.folder', $child)" spa :icon="$child->isConnected() ? \App\Services\Files\ConnectedFolders::definition($child->media_link)['icon'] : 'folder'" :name="$child->name"
                             :meta="($l['searching'] ? $where($child->parent_id).' · ' : '').$describe($l['summaries'][$child->id] ?? ['items' => 0, 'bytes' => 0])">
                             <x-slot:select><input type="checkbox" value="{{ $child->id }}" wire:model="selectedFolders" aria-label="Seleccionar carpeta {{ $child->name }}"></x-slot:select>
@@ -478,6 +537,7 @@ new #[Title('Mis archivos')] class extends Component {
         </x-ui::stack>
 
     </x-ui::stack>
+    </x-ui::split>
 
     <x-ui::dialog name="new-folder" title="Nueva carpeta" x-on:close="$wire.set('newFolder', '')">
         <x-ui::form wire:submit="createFolder">

@@ -3,6 +3,7 @@
 namespace App\Services\Downloads;
 
 use App\Enums\UploadState;
+use App\Models\Folder;
 use App\Models\PrivateUpload;
 use App\Models\User;
 use App\Models\UserFile;
@@ -10,6 +11,7 @@ use App\Services\Files\PersonalFiles;
 use App\Services\Storage\PrivateUploads;
 use FilesystemIterator;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 use Ramsey\Uuid\Uuid;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
@@ -33,7 +35,69 @@ final class StagedDownloads
     /** Suffixes yt-dlp and MeTube use while a download is not finished. */
     private const PARTIAL = ['part', 'ytdl', 'tmp', 'temp'];
 
+    /**
+     * First folder MeTube writes for a YouTube download: compose.downloads.yaml sets its output
+     * templates to "%(extractor_key)s/…" ("Youtube/title.ext", "Youtube/playlist/title.ext").
+     */
+    private const YOUTUBE = 'youtube';
+
+    /** Containers yt-dlp writes for video; audio-only downloads keep the ordinary destination. */
+    private const VIDEO_EXTENSIONS = ['mp4', 'webm', 'mkv', 'mov', 'm4v', 'avi', 'flv', 'ts', 'mpg', 'mpeg', 'wmv', '3gp'];
+
     public function __construct(private PersonalFiles $files, private PrivateUploads $uploads) {}
+
+    /**
+     * Destination of the «Automático» choice: a video from YouTube goes to Vídeos › YouTube, plus
+     * its playlist or channel folder, so it also appears in Jellyfin; anything else to the root.
+     *
+     * @param  array{id: string, name: string, folder: string, bytes: int, modified: int}  $item
+     * @return list<string> folder names below the person's connected Vídeos folder; empty = the root
+     */
+    public static function automaticPath(array $item): array
+    {
+        $parts = $item['folder'] === '' ? [] : explode('/', $item['folder']);
+        $video = in_array(strtolower(pathinfo($item['name'], PATHINFO_EXTENSION)), self::VIDEO_EXTENSIONS, true);
+        if ($parts === [] || strtolower($parts[0]) !== self::YOUTUBE || ! $video) {
+            return [];
+        }
+
+        return array_merge(['YouTube'], array_slice($parts, 1, 1));
+    }
+
+    /**
+     * Folder for automaticPath() inside the person's own connected Vídeos folder, created when
+     * missing (an existing folder with the same name is reused). Null: the root, also when the
+     * person has no Vídeos folder (no access to Vídeo).
+     */
+    public function automaticFolder(User $user, string $id): ?int
+    {
+        [, $item] = $this->locate($id);
+        $path = self::automaticPath($item);
+        $parent = $path === [] ? null : Folder::where('user_id', $user->id)->whereNull('parent_id')->where('media_link', 'videos')->first();
+        if ($parent === null) {
+            return null;
+        }
+        foreach ($path as $name) {
+            $parent = $this->childFolder($user, $parent, PersonalFiles::cleanName($name, 120));
+        }
+
+        return $parent->id;
+    }
+
+    private function childFolder(User $user, Folder $parent, string $name): Folder
+    {
+        $find = fn (): ?Folder => Folder::where('user_id', $user->id)->where('parent_id', $parent->id)
+            ->whereRaw('LOWER(name) = ?', [Str::lower($name)])->first();
+        $existing = $find();
+        if ($existing !== null) {
+            return $existing;
+        }
+        try {
+            return $this->files->createFolder($user, $parent->id, $name);
+        } catch (RuntimeException $exception) {
+            return $find() ?? throw $exception; // Another save created it in the meantime.
+        }
+    }
 
     /** Real staging folder, or null when Descargas is off or the folder is missing. */
     public static function root(): ?string

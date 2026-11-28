@@ -58,6 +58,10 @@ Las vistas de dominio no cambian. Si un tema necesita un componente nuevo, se a�
 | `segmented` | `label` | Grupo de botones excluyentes (p. ej. cambiar de vista); cada botón lleva `aria-pressed`. |
 | `file-grid` | `view` gallery/list, `label` | Archivos y carpetas en mosaico: galería con miniaturas o lista compacta en columnas. |
 | `file-card` | `href`, `name`, `icon`, `meta`, `thumb` image/video, `src`, `spa`, `fresh`; slots `select`, `actions` | Elemento de `file-grid`. La miniatura solo se carga en galería y de forma diferida. |
+| `folder-tiles`, `folder-tile` | `label`; `href`, `name`, `icon`, `service`, `meta` | Carpetas conectadas con un servicio, más grandes y con el dibujo del servicio (`tile-art`), separadas del resto. |
+| `service-band` | `icon`, `service`, `href`, slot | Banda bajo la cabecera de una carpeta conectada: qué pasa con sus archivos y botón para abrir el servicio (solo con `href`). |
+| `split` | slot, slot `aside` | Columna de navegación a la izquierda, fija al desplazar en escritorio; encima del contenido en pantallas estrechas. |
+| `folder-nav`, `folder-tree` | `label`, `home`, `home-current`, `connected`, `folders`; `items` | Panel de accesos de un árbol de carpetas ({name, href, icon, current, open, children}); en móvil se pliega tras «Ir a…». |
 | `tile-art` | `name` | Fondo vectorial decorativo de una tarjeta de servicio según su icono (music, folder, video, book, image; otro nombre: patrón neutro). Lo dibuja `service-tile`; sin texto ni significado propio. |
 | `avatar` | `src`, `initials`, `size` sm/md/lg/xl, `label`, `live` | Foto de la persona o sus iniciales. `live` (la propia persona, p. ej. en el menú) se actualiza con el evento `avatar-changed` sin recargar. |
 | `avatar-editor` | `model`, `save`, `src`, `initials`; ranura para acciones extra | Elegir foto y encuadrarla en un círculo con Cropper.js (arrastrar, botones de zoom, Ctrl/⌘ + rueda, pellizco, flechas y + / −). El navegador la recorta a 512 px y la sube a la propiedad `model`; luego llama a `save`. El servidor la vuelve a procesar. |
