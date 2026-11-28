@@ -15,7 +15,7 @@ Portal Laravel/Livewire separado de servicios con interfaces propias.
 
 Reglas:
 - Cada variable vive en **un** archivo. Si hace falta en otro sitio, la pasa Make o un overlay de `deploy/` (por ejemplo `PORTAL_VIDEO_URL` de `video.env` al portal).
-- En desarrollo, lo que `make up` fija en los contenedores (overlays de `deploy/`) manda sobre `app/.env`; `app/.env` describe lo que vale sin overlay, como en producción. `NAVIDROME_SESSION_BRIDGE_ENABLED` y `NAVIDROME_AUTOLOGIN_ENABLED` del `.env` raíz mandan sobre los de `app/.env` cuando hay `music.env`.
+- En desarrollo, lo que `make up` fija en los contenedores (overlays de `deploy/`) manda sobre `app/.env`; `app/.env` describe lo que vale sin overlay, como en producción. Komga, Vídeo y Descargas se configuran solos; **Música no**: su tarjeta y su gestión de cuentas (`PORTAL_MUSIC_*`, `NAVIDROME_*`) se rellenan a mano en `app/.env`. `NAVIDROME_SESSION_BRIDGE_ENABLED` y `NAVIDROME_AUTOLOGIN_ENABLED` del `.env` raíz mandan sobre los de `app/.env` cuando hay `music.env`.
 - En `app/.env`, por servicio: `PORTAL_*_ENABLED`/`PORTAL_*_URL` son la tarjeta y la dirección del navegador; `*_PROVISIONING_ENABLED`, que el portal gestiona las cuentas; `*_INTERNAL_URL`, cómo llega el portal al servicio dentro de Docker (nunca `localhost`).
 - Variable nueva: en la plantilla de su archivo, en su sección, con una línea de descripción si se presta a confusión. Los secretos nunca van en una plantilla con valor.
 
