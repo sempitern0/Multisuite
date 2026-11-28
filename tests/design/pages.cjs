@@ -7,6 +7,49 @@ const pages = (process.env.UI_PAGES || '/dashboard').split(',');
 // Optional "route=text" pairs: the page must show that text (proves the checked state rendered).
 const expected = Object.fromEntries((process.env.UI_EXPECT || '').split('|').filter(Boolean).map(pair => pair.split('=')));
 
+// Shift + click range selection (resources/js/range-select.js) on real Livewire checkboxes: five
+// boxes bound with wire:model="selectedFiles" are added to the Mis archivos component; the first
+// click and a Shift + click on the fourth must leave 1-4 ticked, in the page and in the model.
+async function rangeSelect(page, failures) {
+    const ready = await page.evaluate(() => {
+        const root = [...document.querySelectorAll('[wire\\:id]')].find(el => Array.isArray(window.Livewire.find(el.getAttribute('wire:id'))?.selectedFiles));
+        if (!root) return false;
+        const fixture = document.createElement('div');
+        fixture.id = 'range-fixture';
+        fixture.setAttribute('data-range-select', '');
+        fixture.innerHTML = [1, 2, 3, 4, 5].map(n => '<input type="checkbox" id="range-' + n + '" value="90' + n + '" wire:model="selectedFiles">').join('');
+        root.prepend(fixture);
+        return true;
+    });
+    if (!ready) { failures.push('/files: Mis archivos component not found for the range check'); return; }
+    await new Promise(resolve => setTimeout(resolve, 300));
+    const state = () => page.evaluate(() => {
+        const root = document.getElementById('range-fixture').closest('[wire\\:id]');
+        return {
+            boxes: [1, 2, 3, 4, 5].map(n => document.getElementById('range-' + n).checked),
+            model: [...window.Livewire.find(root.getAttribute('wire:id')).selectedFiles].map(String).sort(),
+        };
+    });
+    await page.click('#range-1');
+    await new Promise(resolve => setTimeout(resolve, 150));
+    if (!(await state()).model.includes('901')) { failures.push('/files: range fixture not bound to wire:model'); return; }
+    await page.keyboard.down('Shift');
+    await page.click('#range-4');
+    await page.keyboard.up('Shift');
+    await new Promise(resolve => setTimeout(resolve, 300));
+    const after = await state();
+    const expected = JSON.stringify([true, true, true, true, false]);
+    console.log('/files Shift + click range: boxes ' + JSON.stringify(after.boxes) + ', model ' + JSON.stringify(after.model));
+    if (JSON.stringify(after.boxes) !== expected || JSON.stringify(after.model) !== JSON.stringify(['901', '902', '903', '904'])) {
+        failures.push('/files: Shift + click must tick the clicked box and every one between (got ' + JSON.stringify(after) + ')');
+    }
+    await page.evaluate(() => {
+        const fixture = document.getElementById('range-fixture');
+        window.Livewire.find(fixture.closest('[wire\\:id]').getAttribute('wire:id')).selectedFiles = [];
+        fixture.remove();
+    });
+}
+
 (async () => {
     const browser = await puppeteer.launch({executablePath: '/usr/bin/google-chrome', args: ['--no-sandbox']});
     const failures = [];
@@ -31,6 +74,10 @@ const expected = Object.fromEntries((process.env.UI_EXPECT || '').split('|').fil
             if (path !== route) failures.push(route + ': redirected to ' + path);
             if (expected[route] && !(await page.evaluate(() => document.body.innerText)).includes(expected[route])) {
                 failures.push(route + ': missing «' + expected[route] + '»');
+            }
+            if (route === '/files') {
+                await page.setViewport({width: 1280, height: 860});
+                await rangeSelect(page, failures);
             }
             for (const width of [360, 1280]) {
                 await page.setViewport({width, height: 860});

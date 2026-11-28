@@ -197,6 +197,8 @@ class PublicationsTest extends TestCase
         $music = Folder::where('user_id', $this->member->id)->where('media_link', 'music')->value('id');
         $page = fn () => Livewire::actingAs($this->member)->test('pages::files.index', ['folderId' => $music]);
 
+        Livewire::actingAs($this->member)->test('pages::files.index')->assertSee('Solo se comparten con todos los archivos de tus carpetas conectadas')
+            ->assertDontSee('wire:click="shareSelected"', false); // Outside connected folders it explains where it works.
         $page()->assertSee('Proponer para todos')->assertDontSee('Publicar para todos')
             ->set('selectedFiles', [$first, $foreign])->call('shareSelected')->assertStatus(404);
         $page()->set('selectedFiles', [$first, $loose])->call('shareSelected')
