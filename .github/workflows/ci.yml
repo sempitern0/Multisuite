@@ -65,6 +65,8 @@ jobs:
       - name: Private network integration (Headscale, NAS node, entry, device)
         run: python3 tests/vpn-smoke.py
       - name: Descargas gateway integration (MeTube behind the portal session)
+        env:
+          FIXTURE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: python3 tests/downloads-smoke.py
       - name: Test music session bridge and gateway
         run: |

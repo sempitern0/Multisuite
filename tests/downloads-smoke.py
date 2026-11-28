@@ -21,7 +21,6 @@ project = "downloads-ci-" + uuid.uuid4().hex[:8]
 accounts = project + "-accounts"
 volume = project + "-staging"
 portal = project + "-portal"
-fixture = project + "-fixture"
 
 
 def run(*args, check=True):
@@ -126,16 +125,11 @@ with tempfile.TemporaryDirectory(prefix="downloads-ci-") as directory:
         # The output templates file each download under its site of origin (StagedDownloads::
         # automaticPath relies on it): a real MeTube download of a direct video link lands in
         # Generic/, as a YouTube one lands in Youtube/.
-        image = [line for line in run(*compose, "config", "--images").stdout.split() if "metube" in line][0]
-        media = Path(directory) / "media"
-        media.mkdir()
-        os.chmod(media, 0o777)
-        run("docker", "run", "--rm", "--user", "%d:%d" % (os.getuid(), os.getgid()), "--entrypoint", "ffmpeg",
-            "-v", str(media) + ":/out", image, "-loglevel", "error",
-            "-f", "lavfi", "-i", "testsrc=duration=1:size=64x64:rate=10", "-pix_fmt", "yuv420p", "/out/sample.mp4")
-        run("docker", "run", "-d", "--name", fixture, "--network", project + "_default", "--network-alias", "fixture",
-            "-v", str(media) + ":/usr/share/nginx/html:ro", "nginx:1.27-alpine")
-        status, _, body = request(base + "/add", cookie="valid", json_body={"url": "http://fixture/sample.mp4", "quality": "best"})
+        # MeTube refuses internal addresses, so the video comes from this repository's own commit
+        # on GitHub (tests/fixtures/download-sample.mp4); CI passes the commit as FIXTURE_SHA.
+        sha = os.environ.get("FIXTURE_SHA") or run("git", "rev-parse", "HEAD").stdout.strip()
+        sample = "https://raw.githubusercontent.com/sempitern0/Multisuite/" + sha + "/tests/fixtures/download-sample.mp4"
+        status, _, body = request(base + "/add", cookie="valid", json_body={"url": sample, "quality": "best"})
         assert status == 200, (status, body[:300])
         deadline = time.time() + 120
         found = []
@@ -154,6 +148,6 @@ with tempfile.TemporaryDirectory(prefix="downloads-ci-") as directory:
             logs = run(*compose, "logs", "--tail", "80", check=False)
             print(logs.stdout[-6000:], logs.stderr[-2000:])
         run(*compose, "down", "--remove-orphans", check=False)
-        run("docker", "rm", "-f", portal, fixture, check=False)
+        run("docker", "rm", "-f", portal, check=False)
         run("docker", "volume", "rm", volume, check=False)
         run("docker", "network", "rm", accounts, check=False)
