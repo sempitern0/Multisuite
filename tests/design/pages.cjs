@@ -22,7 +22,14 @@ async function rangeSelect(page, failures) {
         return true;
     });
     if (!ready) { failures.push('/files: Mis archivos component not found for the range check'); return; }
-    await new Promise(resolve => setTimeout(resolve, 300));
+    // Alpine binds wire:model on added nodes asynchronously; a click before that would be undone
+    // when the binding applies the model. Wait for the binding (Alpine's x-model marker) itself.
+    const bound = await page.waitForFunction(() => [1, 2, 3, 4, 5].every(n => document.getElementById('range-' + n)?._x_model), {timeout: 5000}).then(() => true, () => false);
+    if (!bound) {
+        failures.push('/files: wire:model never bound to the range fixture');
+        await page.evaluate(() => document.getElementById('range-fixture').remove());
+        return;
+    }
     const state = () => page.evaluate(() => {
         const root = document.getElementById('range-fixture').closest('[wire\\:id]');
         return {
