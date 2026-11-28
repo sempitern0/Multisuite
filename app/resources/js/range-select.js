@@ -29,11 +29,18 @@ document.addEventListener('click', (event) => {
     if (from < 0) {
         return;
     }
+    // The clicked box first: as soon as the others reach the model (wire:model / x-model),
+    // Alpine re-applies every box's checked state from it, and would untick this one before
+    // its own native change event arrives. Its later native event then finds it already there.
+    const sync = (target) => {
+        target.dispatchEvent(new Event('input', { bubbles: true }));
+        target.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+    sync(box);
     boxes.slice(from, to + 1).forEach((other) => {
         if (other !== box && other.checked !== box.checked) {
             other.checked = box.checked;
-            other.dispatchEvent(new Event('input', { bubbles: true }));
-            other.dispatchEvent(new Event('change', { bubbles: true }));
+            sync(other);
         }
     });
 });
