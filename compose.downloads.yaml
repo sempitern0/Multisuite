@@ -45,6 +45,7 @@ services:
     networks: [default, accounts]
     volumes:
       - ./docker/downloads-proxy/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./docker/downloads-proxy/public:/usr/share/nginx/html:ro
     security_opt: [no-new-privileges:true]
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/_multisuite/health"]

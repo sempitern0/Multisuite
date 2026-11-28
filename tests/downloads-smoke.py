@@ -13,6 +13,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+import json
 import uuid
 
 root = Path(__file__).resolve().parents[1]
@@ -20,6 +21,7 @@ project = "downloads-ci-" + uuid.uuid4().hex[:8]
 accounts = project + "-accounts"
 volume = project + "-staging"
 portal = project + "-portal"
+fixture = project + "-fixture"
 
 
 def run(*args, check=True):
@@ -43,8 +45,12 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 opener = urllib.request.build_opener(NoRedirect)
 
 
-def request(url, cookie=None, data=None):
+def request(url, cookie=None, data=None, json_body=None):
+    if json_body is not None:
+        data = json.dumps(json_body).encode()
     req = urllib.request.Request(url, data=data, method="POST" if data is not None else "GET")
+    if json_body is not None:
+        req.add_header("Content-Type", "application/json")
     if cookie:
         req.add_header("Cookie", "multisuite_downloads=" + cookie)
     try:
@@ -60,6 +66,7 @@ PORTAL_CONF = """server {
     location = /api/downloads/check { if ($http_x_multisuite_downloads = "valid") { return 204; } return 401; }
     location = /api/downloads/session { add_header Set-Cookie "multisuite_downloads=valid; Path=/; HttpOnly"; return 303 /; }
     location = /api/downloads/portal { return 302 http://portal.test/services/downloads; }
+    location = /api/downloads/home { return 302 http://portal.test/dashboard; }
 }
 """
 
@@ -107,13 +114,46 @@ with tempfile.TemporaryDirectory(prefix="downloads-ci-") as directory:
             time.sleep(3)
         status, _, body = request(base + "/socket.io/?EIO=4&transport=polling", cookie="valid")
         assert status == 200 and body.startswith("0"), (status, body[:80])
+
+        # «Volver a Multisuite»: injected into MeTube's page and leading to the portal's home.
+        status, _, body = request(base + "/", cookie="valid")
+        assert "/_multisuite/downloads.mjs" in body and "/_multisuite/downloads.css" in body, body[:400]
+        status, _, script = request(base + "/_multisuite/downloads.mjs")
+        assert status == 200 and "Volver a Multisuite" in script, status
+        status, headers, _ = request(base + "/_multisuite/home")
+        assert status == 302 and headers.get("Location") == "http://portal.test/dashboard", (status, headers)
+
+        # The output templates file each download under its site of origin (StagedDownloads::
+        # automaticPath relies on it): a real MeTube download of a direct video link lands in
+        # Generic/, as a YouTube one lands in Youtube/.
+        image = [line for line in run(*compose, "config", "--images").stdout.split() if "metube" in line][0]
+        media = Path(directory) / "media"
+        media.mkdir()
+        os.chmod(media, 0o777)
+        run("docker", "run", "--rm", "--entrypoint", "ffmpeg", "-v", str(media) + ":/out", image, "-loglevel", "error",
+            "-f", "lavfi", "-i", "testsrc=duration=1:size=64x64:rate=10", "-pix_fmt", "yuv420p", "/out/sample.mp4")
+        os.chmod(media / "sample.mp4", 0o644)
+        run("docker", "run", "-d", "--name", fixture, "--network", project + "_default", "--network-alias", "fixture",
+            "-v", str(media) + ":/usr/share/nginx/html:ro", "nginx:1.27-alpine")
+        status, _, body = request(base + "/add", cookie="valid", json_body={"url": "http://fixture/sample.mp4", "quality": "best"})
+        assert status == 200, (status, body[:300])
+        deadline = time.time() + 120
+        found = []
+        while not found:
+            listing = run("docker", "run", "--rm", "-v", volume + ":/d:ro", "alpine:3.22", "find", "/d", "-type", "f",
+                          "-not", "-path", "*/.*", check=False).stdout.split()
+            found = [path for path in listing if path.endswith(".mp4")]
+            if time.time() > deadline:
+                raise AssertionError("MeTube did not finish the test download: " + repr(listing))
+            time.sleep(3)
+        assert found[0].startswith("/d/Generic/"), "Downloads must be filed under their site of origin: " + repr(found)
         passed = True
-        print("PASS Descargas gateway: portal session required, launch cookie and MeTube reachable")
+        print("PASS Descargas gateway: portal session, launch cookie, MeTube reachable, return link, downloads filed by site")
     finally:
         if not passed:
             logs = run(*compose, "logs", "--tail", "80", check=False)
             print(logs.stdout[-6000:], logs.stderr[-2000:])
         run(*compose, "down", "--remove-orphans", check=False)
-        run("docker", "rm", "-f", portal, check=False)
+        run("docker", "rm", "-f", portal, fixture, check=False)
         run("docker", "volume", "rm", volume, check=False)
         run("docker", "network", "rm", accounts, check=False)

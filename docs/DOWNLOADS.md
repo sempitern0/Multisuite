@@ -40,6 +40,10 @@ su cola y su historial son comunes a quien lo abre, por eso no se ofrece a las d
   las carpetas que falten se crean y una ya existente con ese nombre se reutiliza. Audio, otros
   sitios o quien no tenga carpeta Vídeos: al inicio de Mis archivos. La tabla muestra antes de
   guardar dónde irá cada archivo, y se puede elegir otra carpeta.
+  Lo descargado antes de este cambio sigue en la raíz de la espera y va al inicio (o elige Vídeos a
+  mano). CI descarga un vídeo real con MeTube y comprueba que queda en la carpeta de su sitio.
+- «Volver a Multisuite»: la pasarela añade a la barra de MeTube el mismo botón que en Música,
+  Lectura y Vídeo (`docker/downloads-proxy/public/downloads.mjs`); lleva a la portada del portal.
 - La carpeta de espera es el volumen Docker `multisuite-downloads` (lo crea Make), montado en MeTube
   y en el portal (`deploy/compose.portal-downloads.example.yaml`); nunca una ruta del host.
 

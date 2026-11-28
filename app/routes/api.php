@@ -63,3 +63,5 @@ Route::post('downloads/session', function (Request $request, DownloadsAccess $ac
 Route::get('downloads/check', fn (Request $request, DownloadsAccess $access) => response('', $access->holder((string) $request->header('X-Multisuite-Downloads', '')) !== null ? 204 : 401)
     ->header('Cache-Control', 'no-store'));
 Route::get('downloads/portal', fn () => redirect()->away(rtrim((string) config('app.url'), '/').'/services/downloads'));
+// «Volver a Multisuite» inside MeTube (docker/downloads-proxy/public/downloads.mjs).
+Route::get('downloads/home', fn () => redirect()->away(rtrim((string) config('app.url'), '/').'/dashboard'));
