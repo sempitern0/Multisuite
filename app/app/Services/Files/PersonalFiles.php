@@ -515,7 +515,7 @@ class PersonalFiles
         $level = [$folder->id];
         $height = 1;
         while ($level !== [] && $height <= 32) {
-            $level = Folder::where('user_id', $user->id)->whereIn('parent_id', $level)->pluck('id')->all();
+            $level = array_values(array_map('intval', Folder::where('user_id', $user->id)->whereIn('parent_id', $level)->pluck('id')->all()));
             if ($level !== []) {
                 $ids = [...$ids, ...$level];
                 $height++;
@@ -547,7 +547,7 @@ class PersonalFiles
      */
     private function uploadsOf(UserFile $file): array
     {
-        return [$file->upload_id, ...UserFile::where('version_of_id', $file->id)->pluck('upload_id')->all()];
+        return [(string) $file->upload_id, ...array_values(array_map('strval', UserFile::where('version_of_id', $file->id)->pluck('upload_id')->all()))];
     }
 
     /** Moves a current file (and, implicitly, its versions) to the trash. Bytes stay counted. */

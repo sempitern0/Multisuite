@@ -201,7 +201,9 @@ class ConnectedFoldersTest extends TestCase
             $this->assertSame(0644, fileperms($blob($file)) & 0777);
         }
         app(MediaLibrary::class)->sync($this->owner);
-        $this->assertFileExists($this->media($account, 'libros').'/tomo.pdf');
+        $mirrored = $this->media($account, 'libros').'/_lectura-'.$entry->id.'/tomo.pdf'; // Loose books get their own directory.
+        $this->assertFileExists($mirrored);
+        $this->assertSame(fileinode($blob($entry)), fileinode($mirrored));
         $used = UserStorageQuota::findOrFail($this->owner->id)->used_bytes;
 
         // Back to the root: encrypted again and gone from the service.
@@ -211,7 +213,7 @@ class ConnectedFoldersTest extends TestCase
         $this->assertNotNull($upload->cipher);
         $this->assertSame($second, $this->decrypted($blob($entry), 'file:'.$entry->upload_id));
         app(MediaLibrary::class)->sync($this->owner);
-        $this->assertFileDoesNotExist($this->media($account, 'libros').'/tomo.pdf');
+        $this->assertFileDoesNotExist($mirrored);
         $this->assertSame($used, UserStorageQuota::findOrFail($this->owner->id)->used_bytes, 'Moving never changes the quota.');
 
         // A whole folder, over the size handled at once: converted later by portal:files-rezone.
@@ -225,6 +227,8 @@ class ConnectedFoldersTest extends TestCase
         $upload = PrivateUpload::findOrFail($entry->upload_id);
         $this->assertSame(['books', null, false], [$upload->media_link, $upload->cipher, (bool) $upload->zone_pending]);
         $this->assertSame($second, file_get_contents($blob($entry)));
+        app(MediaLibrary::class)->sync($this->owner);
+        $this->assertFileExists($this->media($account, 'libros').'/Pendientes/tomo.pdf');
     }
 
     public function test_move_rules_keep_each_person_in_their_own_tree(): void

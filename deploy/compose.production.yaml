@@ -6,7 +6,6 @@
 # port is published beyond loopback: people enter through the private network (docs/VPN.md).
 x-production: &production
   image: multisuite-app:${MULTISUITE_RELEASE:?run make prod-build first}
-  build: !reset null
   # Same owner as the NAS folders that make nas-apply prepares (DEV_UID:DEV_GID in .env).
   user: "${DEV_UID:-1000}:${DEV_GID:-1000}"
   env_file: ["${MULTISUITE_APP_ENV_FILE:-./app.production.env}"]
@@ -19,13 +18,16 @@ x-production: &production
 services:
   app:
     <<: *production
+    build: !reset null  # in each service: some Compose versions drop tags inside merged anchors
     depends_on:
       postgres: {condition: service_healthy}
   worker:
     <<: *production
+    build: !reset null  # in each service: some Compose versions drop tags inside merged anchors
     profiles: !reset []
   scheduler:
     <<: *production
+    build: !reset null  # in each service: some Compose versions drop tags inside merged anchors
     profiles: !reset []
   web:
     image: multisuite-web:${MULTISUITE_RELEASE:?run make prod-build first}

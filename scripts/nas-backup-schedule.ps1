@@ -31,7 +31,7 @@ function Test-Task([string]$Name) { return (Invoke-Tasks @('/Query', '/TN', $Nam
 switch ($Action) {
     'install' {
         if (-not (Test-Path -LiteralPath (Join-Path $root 'backup.env'))) { throw 'Falta backup.env (copia backup.env.example y rellénalo; prueba antes make nas-backup).' }
-        if ($Time -notmatch '^([01][0-9]|2[0-3]):[0-5][0-9]$') { throw "Time=$Time: usa HH:MM." }
+        if ($Time -notmatch '^([01][0-9]|2[0-3]):[0-5][0-9]$') { throw "Time=${Time}: usa HH:MM." }
         $make = (Get-Command make -ErrorAction SilentlyContinue)
         if ($null -eq $make) { throw 'make no está instalado.' }
         [void](New-Item -ItemType Directory -Force -Path (Join-Path $root 'local'))
