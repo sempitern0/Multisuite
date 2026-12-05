@@ -65,6 +65,8 @@ jobs:
       - name: Private network integration (Headscale, NAS node, entry, device)
         run: python3 tests/vpn-smoke.py
       - name: Descargas gateway integration (MeTube behind the portal session)
+        env:
+          FIXTURE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: python3 tests/downloads-smoke.py
       - name: Test music session bridge and gateway
         run: |
@@ -291,6 +293,10 @@ jobs:
         run: docker compose run --rm --no-deps composer composer check-platform-reqs --lock --no-interaction
       - name: Rehearse local PostgreSQL restores (good, truncated and non-dump files)
         run: sh tests/backup-verify.sh
+      - name: Production mode, schedule of the NAS copy and nas-apply media mounts
+        run: |
+          python3 tests/production-mode.py
+          sh tests/nas-backup-schedule.sh
       - name: Forbid attribute-preserving copy onto Docker Desktop bind mounts
         run: |
           if grep -Eq '^[[:space:]]*cp[[:space:]]+-a([[:space:]]|$)' scripts/checkout-starter.sh; then
@@ -372,6 +378,17 @@ jobs:
       - name: Restore rehearsal failure paths on Windows PowerShell 5.1
         shell: powershell
         run: ./tests/backup-verify.ps1
+      - name: NAS copy schedule on Windows PowerShell 5.1
+        shell: powershell
+        run: ./tests/nas-backup-schedule.ps1
+      - name: Production scripts parse on Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          foreach ($file in @('scripts/production.ps1', 'scripts/compose-host.ps1')) {
+            $tokens = $null; $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file).Path, [ref]$tokens, [ref]$errors)
+            if ($errors.Count -gt 0) { throw ($errors | Out-String) }
+          }
       - name: Test private network commands
         run: ./tests/vpn.ps1
       - name: Test environment index

@@ -2,6 +2,7 @@
 
 use App\Livewire\Concerns\NotifiesInterface;
 use App\Livewire\Concerns\ThrottlesActions;
+use App\Models\Folder;
 use App\Services\Downloads\StagedDownloads;
 use App\Services\Files\PersonalFiles;
 use App\Support\Bytes;
@@ -20,8 +21,8 @@ use Livewire\Component;
 new #[Title('Descargas por guardar')] class extends Component {
     use NotifiesInterface, ThrottlesActions;
 
-    /** Folder of the person's Mis archivos ('' = the root). */
-    public string $folder = '';
+    /** Folder of the person's Mis archivos ('' = the root, 'auto' = by source: StagedDownloads::automaticPath). */
+    public string $folder = 'auto';
 
     public function mount(): void
     {
@@ -39,22 +40,57 @@ new #[Title('Descargas por guardar')] class extends Component {
     #[Computed]
     public function folders(): array
     {
-        $options = ['' => 'Mis archivos (inicio)'];
+        $options = [];
         foreach (app(PersonalFiles::class)->folderPaths(Auth::user()) as $id => $path) {
             $options[(string) $id] = $path;
         }
         asort($options);
 
-        return $options;
+        return ['auto' => 'Automático: vídeos de YouTube en Vídeos › YouTube, lo demás en el inicio', '' => 'Mis archivos (inicio)'] + $options;
+    }
+
+    /** Name of the person's connected Vídeos folder, if they have one. */
+    #[Computed]
+    public function videosFolder(): ?string
+    {
+        return Folder::where('user_id', Auth::id())->whereNull('parent_id')->where('media_link', 'videos')->value('name');
+    }
+
+    /**
+     * Where each item goes with the current choice, as the person reads it.
+     *
+     * @return array<string, string>
+     */
+    #[Computed]
+    public function destinations(): array
+    {
+        $labels = [];
+        foreach ($this->items as $item) {
+            if ($this->folder !== 'auto') {
+                $labels[$item['id']] = $this->folders[$this->folder] ?? 'Mis archivos (inicio)';
+                continue;
+            }
+            $path = StagedDownloads::automaticPath($item);
+            $labels[$item['id']] = $path === [] || $this->videosFolder === null ? 'Mis archivos (inicio)' : implode(' › ', [$this->videosFolder, ...$path]);
+        }
+
+        return $labels;
     }
 
     public function save(StagedDownloads $downloads, string $id): void
     {
         $this->authorizeAction();
-        $folder = $this->folder === '' ? null : (int) $this->folder;
-        abort_unless($folder === null || array_key_exists((string) $folder, $this->folders), 422);
-        $file = DomainErrors::guard('download', fn () => $downloads->save(Auth::user(), $id, $folder));
-        unset($this->items);
+        abort_unless(array_key_exists($this->folder, $this->folders), 422);
+        $file = DomainErrors::guard('download', function () use ($downloads, $id) {
+            $folder = match ($this->folder) {
+                'auto' => $downloads->automaticFolder(Auth::user(), $id),
+                '' => null,
+                default => (int) $this->folder,
+            };
+
+            return $downloads->save(Auth::user(), $id, $folder);
+        });
+        unset($this->items, $this->destinations);
         $this->toast('«'.$file->name.'» guardado en Mis archivos');
     }
 
@@ -84,12 +120,13 @@ new #[Title('Descargas por guardar')] class extends Component {
         @error('download')<x-ui::notice tone="bad">{{ $message }}</x-ui::notice>@enderror
         <x-ui::panel>
             <x-ui::stack gap="md">
-                <x-ui::select name="folder" label="Guardar en" :options="$this->folders" wire:model="folder" :value="$folder" help="En Música o Vídeos también aparece en Navidrome o Jellyfin con tu cuenta." />
+                <x-ui::select name="folder" label="Guardar en" :options="$this->folders" wire:model.live="folder" :value="$folder" help="En Música o Vídeos también aparece en Navidrome o Jellyfin con tu cuenta. Las carpetas que falten en Vídeos › YouTube se crean al guardar." />
                 <x-ui::table label="Descargas terminadas">
-                    <x-slot:head><tr><th>Archivo</th><th>Tamaño</th><th>Terminado</th><th data-align="end"><x-ui::sr>Acciones</x-ui::sr></th></tr></x-slot:head>
+                    <x-slot:head><tr><th>Archivo</th><th>Se guardará en</th><th>Tamaño</th><th>Terminado</th><th data-align="end"><x-ui::sr>Acciones</x-ui::sr></th></tr></x-slot:head>
                     @forelse ($this->items as $item)
                         <tr wire:key="download-{{ $item['id'] }}">
                             <x-ui::td label="Archivo" primary>{{ $item['folder'] === '' ? $item['name'] : $item['folder'].' / '.$item['name'] }}</x-ui::td>
+                            <x-ui::td label="Se guardará en">{{ $this->destinations[$item['id']] }}</x-ui::td>
                             <x-ui::td label="Tamaño" nowrap>{{ Bytes::format($item['bytes']) }}</x-ui::td>
                             <x-ui::td label="Terminado" nowrap>{{ Carbon::createFromTimestamp($item['modified'], config('app.timezone'))->format('d/m/Y H:i') }}</x-ui::td>
                             <x-ui::td align="end" nowrap>
@@ -102,7 +139,7 @@ new #[Title('Descargas por guardar')] class extends Component {
                             </x-ui::td>
                         </tr>
                     @empty
-                        <x-ui::table-empty colspan="4">No hay descargas terminadas. Abre Descargas, pega el enlace y vuelve aquí cuando termine.</x-ui::table-empty>
+                        <x-ui::table-empty colspan="5">No hay descargas terminadas. Abre Descargas, pega el enlace y vuelve aquí cuando termine.</x-ui::table-empty>
                     @endforelse
                 </x-ui::table>
             </x-ui::stack>

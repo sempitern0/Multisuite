@@ -3,11 +3,13 @@
 namespace Tests\Feature;
 
 use App\Enums\Role;
+use App\Models\Folder;
 use App\Models\User;
 use App\Models\UserFile;
 use App\Models\UserStorageQuota;
 use App\Services\Downloads\DownloadsAccess;
 use App\Services\Downloads\StagedDownloads;
+use App\Services\Files\PersonalFiles;
 use App\Services\Storage\StorageReservations;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Auth;
@@ -115,6 +117,63 @@ class DownloadsTest extends TestCase
         $page->call('discard', $otherId)->assertHasNoErrors();
         $this->assertFileDoesNotExist($this->staging.'/Lista/otra.mp3');
         $this->assertFileExists('/etc/hostname');
+    }
+
+    public function test_youtube_videos_go_to_videos_youtube_with_their_playlist_and_nothing_else_moves(): void
+    {
+        $video = "\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom\x00\x00\x00\x08free";
+        foreach (['Youtube', 'Youtube/Mi lista', 'Vimeo'] as $dir) {
+            mkdir($this->staging.'/'.$dir, 0700, true);
+        }
+        file_put_contents($this->staging.'/Youtube/Viaje.mp4', $video);
+        file_put_contents($this->staging.'/Youtube/Mi lista/Capitulo.webm', "\x1a\x45\xdf\xa3".str_repeat("\0", 60));
+        file_put_contents($this->staging.'/Youtube/Charla.m4a', 'audio');
+        file_put_contents($this->staging.'/Vimeo/Corto.mp4', $video);
+        file_put_contents($this->staging.'/cancion.mp3', 'ID3'.str_repeat('a', 100));
+        $items = collect(app(StagedDownloads::class)->all())->keyBy('name');
+
+        $path = fn (string $name): array => StagedDownloads::automaticPath($items[$name]);
+        $this->assertSame(['YouTube'], $path('Viaje.mp4'));
+        $this->assertSame(['YouTube', 'Mi lista'], $path('Capitulo.webm'));
+        $this->assertSame([], $path('Charla.m4a'), 'Audio keeps the ordinary destination.');
+        $this->assertSame([], $path('Corto.mp4'), 'Only YouTube is routed.');
+        $this->assertSame([], $path('cancion.mp3'));
+
+        $videos = $this->connectedVideos($this->owner);
+        // An ordinary folder already called «youtube» inside Vídeos is reused, never duplicated.
+        $existing = app(PersonalFiles::class)->createFolder($this->owner, $videos->id, 'youtube');
+
+        Livewire::actingAs($this->owner)->test('pages::admin.downloads')->assertSet('folder', 'auto')
+            ->assertSee('Vídeos › YouTube › Mi lista')->assertSee('Mis archivos (inicio)')
+            ->set('folder', '')->assertDontSee('Vídeos › YouTube › Mi lista');
+
+        $downloads = app(StagedDownloads::class);
+        $listId = $downloads->automaticFolder($this->owner, $items['Capitulo.webm']['id']);
+        $this->assertSame($listId, $downloads->automaticFolder($this->owner, $items['Capitulo.webm']['id']), 'Idempotent.');
+        $list = Folder::findOrFail($listId);
+        $this->assertSame(['Mi lista', $existing->id, $this->owner->id], [$list->name, $list->parent_id, $list->user_id]);
+        $this->assertSame($existing->id, $downloads->automaticFolder($this->owner, $items['Viaje.mp4']['id']));
+        $this->assertNull($downloads->automaticFolder($this->owner, $items['Corto.mp4']['id']));
+
+        // Someone without a Vídeos folder of their own keeps the root; nobody writes into another's.
+        $admin = User::factory()->create(['role' => Role::Admin->value]);
+        $this->assertNull($downloads->automaticFolder($admin, $items['Viaje.mp4']['id']));
+        $this->assertSame(0, Folder::where('user_id', $admin->id)->count());
+        $theirs = $this->connectedVideos($admin);
+        $this->assertSame($theirs->id, Folder::findOrFail($downloads->automaticFolder($admin, $items['Viaje.mp4']['id']))->parent_id);
+        $this->assertSame(3, Folder::where('user_id', $this->owner->id)->count(), 'Vídeos, youtube and Mi lista only.');
+    }
+
+    private function connectedVideos(User $user): Folder
+    {
+        $folder = new Folder;
+        $folder->user_id = $user->id;
+        $folder->parent_id = null;
+        $folder->name = 'Vídeos';
+        $folder->media_link = 'videos';
+        $folder->save();
+
+        return $folder;
     }
 
     public function test_a_failed_save_can_be_retried_once_the_file_is_fixed(): void

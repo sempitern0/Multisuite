@@ -422,6 +422,90 @@ class PrivateUploads
         return ! is_link($path) && is_file($path) ? $path : null;
     }
 
+    /**
+     * Stores a confirmed file again for the place it was moved to (Mis archivos «Mover a…»):
+     * unencrypted inside a connected folder, so its service reads the same bytes, and encrypted
+     * (when encryption is on) in an ordinary folder. The new bytes are written beside the blob and
+     * renamed over it; size and quota do not change. Returns false when nothing was pending.
+     * The row stays locked meanwhile, so the scheduler and the request never convert it twice.
+     */
+    public function rezone(string $key): bool
+    {
+        return DB::transaction(function () use ($key): bool {
+            $upload = PrivateUpload::whereKey($key)->lockForUpdate()->first();
+            if ($upload === null || ! $upload->zone_pending) {
+                return false;
+            }
+            $target = $upload->zone_target === null ? null : (string) $upload->zone_target;
+            if ($upload->state === UploadState::Ready->value) {
+                [$root, , $location] = $this->destination();
+                $this->checkRoot($upload, $root, $location);
+                $path = $root.'/'.$upload->id.'.blob';
+                $cipher = $target === null ? $this->cipher() : null;
+                if (($upload->cipher !== null) !== ($cipher !== null)) {
+                    $upload->cipher = $this->restore($upload, $path, $cipher);
+                } elseif (! chmod($path, $target === null ? 0600 : 0644)) {
+                    throw new RuntimeException('No se pueden ajustar los permisos del archivo.');
+                }
+            }
+            $upload->media_link = $target;
+            $upload->zone_pending = false;
+            $upload->zone_target = null;
+            $upload->save();
+
+            return true;
+        });
+    }
+
+    /** Rewrites a blob encrypted (with $cipher) or as plaintext; returns its new cipher format. */
+    private function restore(PrivateUpload $upload, string $path, ?FileCipher $cipher): ?string
+    {
+        $blob = (new StoredBlob($path, $upload->cipher, 'file:'.$upload->id))->check();
+        $size = $blob->size();
+        $temporary = $path.'.rezone';
+        if (file_exists($temporary) || is_link($temporary)) {
+            @unlink($temporary); // Left by an interrupted attempt; never a live blob.
+        }
+        try {
+            if ($cipher !== null) {
+                $writer = $cipher->writer($temporary, 'file:'.$upload->id);
+                try {
+                    $blob->stream(0, $size, fn (string $piece) => $writer->write($piece));
+                    $writer->finish();
+                } catch (\Throwable $exception) {
+                    $writer->abort();
+                    throw $exception;
+                }
+            } else {
+                $handle = @fopen($temporary, 'xb');
+                if ($handle === false) {
+                    throw new RuntimeException('No se puede preparar el archivo.');
+                }
+                try {
+                    $blob->stream(0, $size, function (string $piece) use ($handle): void {
+                        if (fwrite($handle, $piece) !== strlen($piece)) {
+                            throw new RuntimeException('No se puede escribir el archivo.');
+                        }
+                    });
+                } finally {
+                    fclose($handle);
+                }
+                if (! chmod($temporary, 0644)) {
+                    throw new RuntimeException('No se pueden ajustar los permisos del archivo.');
+                }
+            }
+            $written = new StoredBlob($temporary, $cipher === null ? null : FileCipher::FORMAT, 'file:'.$upload->id);
+            if ($written->size() !== $size || ! rename($temporary, $path)) {
+                throw new RuntimeException('No se puede guardar el archivo en su nueva carpeta.');
+            }
+        } catch (\Throwable $exception) {
+            @unlink($temporary);
+            throw $exception;
+        }
+
+        return $cipher === null ? null : FileCipher::FORMAT;
+    }
+
     /** The cipher for new files, or null when encryption is turned off. Throws when on without a key. */
     public function cipher(): ?FileCipher
     {

@@ -42,8 +42,8 @@ En la ficha de cada persona (**Personas → Gestionar**), «Vídeo: contenido pe
 - Opciones en Conexión de Vídeo: Intel → Quick Sync (por defecto) o VA-API; AMD → VA-API; NVIDIA → NVENC; siempre procesador. Se aplican con `System/Configuration/encoding` conservando el resto de ajustes (decodificación h264, hevc, mpeg2, vc1, vp9; dispositivo `/dev/dri/renderD128`). Si cambias de tarjeta: `make video-detect` y `make video-up`.
 - AMF no se ofrece: en Linux Jellyfin usa VA-API para AMD.
 
-## Producción (pendiente, P05)
-Montar `.multisuite-media/video` como `/personal` del NAS real y `VIDEO_COMMON_PATH` a la carpeta común; publicar Jellyfin solo tras la entrada privada (VPN/TLS) con `PORTAL_VIDEO_URL` HTTPS. Fijar la imagen por digest.
+## Producción
+`make nas-apply` monta `.multisuite-media/video` del disco real como `/personal` (`compose.media.video.yaml`). Pendiente (P05): `VIDEO_COMMON_PATH` a la carpeta común, publicar Jellyfin solo tras la entrada privada (VPN/TLS) con `PORTAL_VIDEO_URL` HTTPS. Fijar la imagen por digest.
 
 ## Copia y recuperación
 En Linux, con `video.env` presente, `make nas-backup` copia el volumen que el contenedor monta en `/config` en una instantánea cifrada propia (`--tag jellyfin`), justo después del volcado de la base de datos del portal, que guarda la relación entre personas y cuentas. Jellyfin se detiene solo durante esa copia (minutos, no la copia completa del NAS) y vuelve a arrancar aunque falle. `make nas-backup-restore` la restaura en `source/jellyfin-config`. Para ensayar una recuperación, usa un volumen vacío, la misma versión de Jellyfin, las mismas rutas de bibliotecas y la `APP_KEY` del portal original. En el ensayo local con restic 0.19.1 se verificaron los archivos restaurados y se arrancó un segundo Jellyfin 10.11.11 que conservaba el identificador del servidor y admitía la contraseña de la cuenta sintética. El destino externo y los pasos de restauración del NAS se describen en STORAGE.md.

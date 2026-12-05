@@ -53,6 +53,9 @@ new #[Title('Mis archivos')] class extends Component {
     /** @var list<int|string> */
     public array $selectedFolders = [];
 
+    /** «Mover a…» destination: '' = the root, otherwise one of the person's folder ids. */
+    public string $moveTarget = '';
+
     public function mount(?int $folderId = null): void
     {
         $this->folderId = $folderId;
@@ -108,6 +111,38 @@ new #[Title('Mis archivos')] class extends Component {
             'maxBytes' => (int) config('nas.upload_max_bytes'),
             'used' => $storage['used'],
             'limit' => $storage['limit'],
+        ];
+    }
+
+    /**
+     * Access panel: the person's connected folders and their folder tree, with the branch of the
+     * current folder open. Only their own folders (owner-scoped query), depth bounded like the tree.
+     *
+     * @return array{connected: list<array<string, mixed>>, folders: list<array<string, mixed>>}
+     */
+    #[Computed]
+    public function navigation(): array
+    {
+        $folders = Folder::where('user_id', Auth::id())->orderBy('name')->get(['id', 'parent_id', 'name', 'media_link']);
+        $children = $folders->groupBy(fn (Folder $folder): int => $folder->parent_id ?? 0);
+        $branch = array_map(fn (Folder $folder): int => $folder->id, app(PersonalFiles::class)->breadcrumbs($this->folder));
+        $node = function (Folder $folder, int $depth) use (&$node, $children, $branch): array {
+            $kids = $depth < PersonalFiles::MAX_DEPTH ? ($children[$folder->id] ?? collect()) : collect();
+
+            return [
+                'name' => $folder->name,
+                'href' => route('files.folder', $folder),
+                'icon' => $folder->isConnected() ? ConnectedFolders::definition($folder->media_link)['icon'] : 'folder',
+                'current' => $folder->id === $this->folderId,
+                'open' => in_array($folder->id, $branch, true), // Ancestors of the current folder and itself.
+                'children' => $kids->map(fn (Folder $child): array => $node($child, $depth + 1))->values()->all(),
+            ];
+        };
+        $top = $children[0] ?? collect();
+
+        return [
+            'connected' => $top->filter->isConnected()->map(fn (Folder $folder): array => $node($folder, 1))->values()->all(),
+            'folders' => $top->reject->isConnected()->map(fn (Folder $folder): array => $node($folder, 1))->values()->all(),
         ];
     }
 
@@ -264,6 +299,54 @@ new #[Title('Mis archivos')] class extends Component {
         });
     }
 
+    /** «Mover a…» destinations: the root and every folder of the person, by path. */
+    #[Computed]
+    public function moveTargets(): array
+    {
+        $options = [];
+        foreach (app(PersonalFiles::class)->folderPaths(Auth::user()) as $id => $path) {
+            $options[(string) $id] = $path;
+        }
+        asort($options);
+
+        return ['' => 'Mis archivos (inicio)'] + $options;
+    }
+
+    /** Selected files and folders into another of the person's folders (PersonalFiles::move). */
+    public function moveSelected(PersonalFiles $files): void
+    {
+        $this->throttle('files');
+        $data = $this->validate([
+            'selectedFiles' => ['array', 'max:500'],
+            'selectedFiles.*' => ['integer'],
+            'selectedFolders' => ['array', 'max:500'],
+            'selectedFolders.*' => ['integer'],
+            'moveTarget' => ['nullable', 'string', 'regex:/^\d*$/'],
+        ]);
+        $fileIds = array_values(array_unique(array_map('intval', $data['selectedFiles'])));
+        $folderIds = array_values(array_unique(array_map('intval', $data['selectedFolders'])));
+        abort_if($fileIds === [] && $folderIds === [], 422);
+        $user = Auth::user();
+        foreach ($fileIds as $id) {
+            Gate::authorize('update', $files->file($user, $id));
+        }
+        $target = ($data['moveTarget'] ?? '') === '' ? null : (int) $data['moveTarget'];
+        $result = DomainErrors::guard('moveTarget', fn () => $files->move($user, $fileIds, $folderIds, $target));
+        $this->selectedFiles = [];
+        $this->selectedFolders = [];
+        $this->moveTarget = '';
+        unset($this->listing, $this->navigation, $this->moveTargets);
+        $this->dispatch('ui-dialog-close', name: 'move');
+        $message = $result['moved'] === 1 ? '1 elemento movido' : $result['moved'].' elementos movidos';
+        if ($result['renamed'] > 0) {
+            $message .= '; '.($result['renamed'] === 1 ? 'uno se ha renombrado' : $result['renamed'].' se han renombrado').' porque ya había otro con el mismo nombre';
+        }
+        if ($result['pending'] > 0) {
+            $message .= '. Los archivos grandes tardarán unos minutos en aparecer en su servicio';
+        }
+        $this->toast($message);
+    }
+
     public function export(string $scope, FileExports $exports): void
     {
         $this->throttle('file-exports');
@@ -330,16 +413,22 @@ new #[Title('Mis archivos')] class extends Component {
             {{ $folder->assistant_excluded ? 'Quitar exclusión de contenido en esta carpeta' : 'Excluir contenido de esta carpeta y subcarpetas del asistente' }}
         </x-ui::button>
     @endif
-    @if ($this->connection)
-        @php
-            $serviceName = config('portal.services.'.$this->connection['service'].'.name');
-        @endphp
-        <x-ui::notice>
-            Lo que subas aquí aparece en {{ $serviceName }}, en «{{ $this->connection['library'] }}», y solo lo ves tú. Para que {{ $serviceName }} pueda leerlos, los archivos de esta carpeta no se cifran.
-        </x-ui::notice>
-    @endif
-
+    @php
+        $nav = $this->navigation;
+    @endphp
+    <x-ui::split>
+    <x-slot:aside>
+        <x-ui::folder-nav label="Carpetas" :home="route('files.index')" :home-current="$folder === null" :connected="$nav['connected']" :folders="$nav['folders']" />
+    </x-slot:aside>
     <x-ui::stack gap="lg">
+        @if ($this->connection)
+            @php
+                $serviceName = config('portal.services.'.$this->connection['service'].'.name');
+            @endphp
+            <x-ui::service-band :icon="$this->connection['icon']" :service="$serviceName" :href="route('services.open', $this->connection['service'])">
+                Lo que subas aquí aparece en «{{ $this->connection['library'] }}» y solo lo ves tú. Para que {{ $serviceName }} pueda leerlos, los archivos de esta carpeta no se cifran.
+            </x-ui::service-band>
+        @endif
         <x-pages::files.tabs active="files" />
 
         @if (! $l['enabled'])
@@ -362,13 +451,14 @@ new #[Title('Mis archivos')] class extends Component {
             <x-ui::selection-bar :show="$selected.' > 0'">
                 <span class="ui-selection-count" x-text="(n => n === 1 ? '1 elemento seleccionado' : n + ' elementos seleccionados')({{ $selected }})"></span>
                 <x-ui::button variant="secondary" size="sm" icon="archive" wire:click="export('selection')">Descargar en ZIP</x-ui::button>
+                <x-ui::button variant="secondary" size="sm" icon="folder" x-on:click="$dispatch('ui-dialog-open', 'move')">Mover a…</x-ui::button>
                 @if ($this->connection === null && ! $l['searching'])
                     {{-- Outside connected folders nothing can go to everyone: say where it works instead of hiding it. --}}
                     <x-ui::confirm :title="$deciding ? 'Publicar para todos' : 'Proponer para todos'" cancel-label="Entendido">
                         <x-slot:trigger>
                             <x-ui::button variant="secondary" size="sm" icon="share" x-bind:disabled="$wire.selectedFiles.length === 0">{{ $deciding ? 'Publicar para todos' : 'Proponer para todos' }}</x-ui::button>
                         </x-slot:trigger>
-                        Solo se comparten con todos los archivos de tus carpetas conectadas (Música, Libros, Cómics, Vídeos…), porque es ahí donde los ven los servicios. Abre esa carpeta, o busca el archivo, y selecciónalo desde allí. Si el archivo está en otra carpeta, súbelo a la conectada: mover archivos entre carpetas aún no está disponible.
+                        Solo se comparten con todos los archivos de tus carpetas conectadas (Música, Libros, Cómics, Vídeos…), porque es ahí donde los ven los servicios. Abre esa carpeta, o busca el archivo, y selecciónalo desde allí. Si está en otra carpeta, muévelo primero con «Mover a…».
                         <x-slot:action></x-slot:action>
                     </x-ui::confirm>
                 @else
@@ -411,8 +501,29 @@ new #[Title('Mis archivos')] class extends Component {
 
             @php
                 $where = fn (?int $folderId): string => $folderId === null ? 'Mis archivos' : ($l['paths'][$folderId] ?? '');
-                $emptyText = $l['searching'] || $kind !== '' ? 'Nada coincide con la búsqueda o el filtro.' : 'Esta carpeta está vacía. Sube archivos o arrástralos aquí.';
+                // At the root, folders linked to a service get their own larger tiles above the rest.
+                $showTiles = $folder === null && ! $l['searching'] && $kind === '';
+                $tiles = $showTiles ? $l['folders']->filter->isConnected() : collect();
+                $listFolders = $showTiles ? $l['folders']->reject->isConnected() : $l['folders'];
+                $listEmpty = $listFolders->isEmpty() && $l['entries']->isEmpty();
+                $emptyText = match (true) {
+                    $l['searching'] || $kind !== '' => 'Nada coincide con la búsqueda o el filtro.',
+                    $tiles->isNotEmpty() => 'Aún no tienes carpetas ni archivos propios aquí. Crea una carpeta o sube archivos.',
+                    default => 'Esta carpeta está vacía. Sube archivos o arrástralos aquí.',
+                };
             @endphp
+
+            @if ($tiles->isNotEmpty())
+                <x-ui::heading :level="3">Conectadas con servicios</x-ui::heading>
+                <x-ui::folder-tiles label="Carpetas conectadas con servicios">
+                    @foreach ($tiles as $child)
+                        @php($definition = \App\Services\Files\ConnectedFolders::definition($child->media_link))
+                        <x-ui::folder-tile wire:key="tile-{{ $child->id }}" :href="route('files.folder', $child)" :name="$child->name" :icon="$definition['icon']"
+                            :service="config('portal.services.'.$definition['service'].'.name')" :meta="$describe($l['summaries'][$child->id] ?? ['items' => 0, 'bytes' => 0])" />
+                    @endforeach
+                </x-ui::folder-tiles>
+                <x-ui::heading :level="3">Tus carpetas y archivos</x-ui::heading>
+            @endif
 
             <div class="ui-results" data-range-select>
             <x-ui::skeleton wire:loading.delay.flex wire:target="search,kind,sort,toggleDirection" />
@@ -421,7 +532,7 @@ new #[Title('Mis archivos')] class extends Component {
                     <x-slot:head>
                         <tr><th><x-ui::sr>Seleccionar</x-ui::sr></th><th>Nombre</th>@if ($l['searching'])<th>Ubicación</th>@endif<th>Tipo</th><th>Subido</th><th>Tamaño</th><th data-align="end"><x-ui::sr>Acciones</x-ui::sr></th></tr>
                     </x-slot:head>
-                    @foreach ($l['folders'] as $child)
+                    @foreach ($listFolders as $child)
                         <tr wire:key="folder-{{ $child->id }}">
                             <x-ui::td check><input type="checkbox" value="{{ $child->id }}" wire:model="selectedFolders" aria-label="Seleccionar carpeta {{ $child->name }}"></x-ui::td>
                             <x-ui::td><x-ui::entry :href="route('files.folder', $child)" :icon="$child->isConnected() ? \App\Services\Files\ConnectedFolders::definition($child->media_link)['icon'] : 'folder'" spa>{{ $child->name }}</x-ui::entry></x-ui::td>
@@ -446,15 +557,15 @@ new #[Title('Mis archivos')] class extends Component {
                             </x-ui::td>
                         </tr>
                     @endforeach
-                    @if ($empty)
+                    @if ($listEmpty)
                         <x-ui::table-empty :colspan="$l['searching'] ? 7 : 6">{{ $emptyText }}</x-ui::table-empty>
                     @endif
                 </x-ui::table>
-            @elseif ($empty)
+            @elseif ($listEmpty)
                 <x-ui::empty-state icon="folder" title="Sin elementos">{{ $emptyText }}</x-ui::empty-state>
             @else
                 <x-ui::file-grid :view="$l['view']" label="Contenido de la carpeta">
-                    @foreach ($l['folders'] as $child)
+                    @foreach ($listFolders as $child)
                         <x-ui::file-card wire:key="folder-{{ $child->id }}" :href="route('files.folder', $child)" spa :icon="$child->isConnected() ? \App\Services\Files\ConnectedFolders::definition($child->media_link)['icon'] : 'folder'" :name="$child->name"
                             :meta="($l['searching'] ? $where($child->parent_id).' · ' : '').$describe($l['summaries'][$child->id] ?? ['items' => 0, 'bytes' => 0])">
                             <x-slot:select><input type="checkbox" value="{{ $child->id }}" wire:model="selectedFolders" aria-label="Seleccionar carpeta {{ $child->name }}"></x-slot:select>
@@ -478,6 +589,7 @@ new #[Title('Mis archivos')] class extends Component {
         </x-ui::stack>
 
     </x-ui::stack>
+    </x-ui::split>
 
     <x-ui::dialog name="new-folder" title="Nueva carpeta" x-on:close="$wire.set('newFolder', '')">
         <x-ui::form wire:submit="createFolder">
@@ -485,6 +597,17 @@ new #[Title('Mis archivos')] class extends Component {
             <x-ui::actions>
                 <x-ui::button variant="ghost" x-on:click="$dispatch('ui-dialog-close', 'new-folder')">Cancelar</x-ui::button>
                 <x-ui::button type="submit" icon="plus">Crear carpeta</x-ui::button>
+            </x-ui::actions>
+        </x-ui::form>
+    </x-ui::dialog>
+
+    <x-ui::dialog name="move" title="Mover a…" x-on:close="$wire.set('moveTarget', '')">
+        <x-ui::form wire:submit="moveSelected">
+            <x-ui::select name="moveTarget" label="Carpeta de destino" :options="$this->moveTargets" wire:model="moveTarget" :value="$moveTarget"
+                help="Al pasar a una carpeta conectada (Música, Libros, Cómics, Vídeos) los archivos dejan de cifrarse para que su servicio pueda leerlos; al sacarlos de ella vuelven a cifrarse. Las carpetas conectadas no se mueven." />
+            <x-ui::actions>
+                <x-ui::button variant="ghost" x-on:click="$dispatch('ui-dialog-close', 'move')">Cancelar</x-ui::button>
+                <x-ui::button type="submit" icon="folder">Mover</x-ui::button>
             </x-ui::actions>
         </x-ui::form>
     </x-ui::dialog>

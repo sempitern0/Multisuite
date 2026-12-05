@@ -33,6 +33,17 @@ su cola y su historial son comunes a quien lo abre, por eso no se ofrece a las d
   lo quita de la espera. Si no cabe o el tipo no se admite, sigue en espera y no queda espacio
   reservado; se puede volver a intentar (un intento cancelado nunca bloquea el siguiente). «Descartar» lo borra. Los archivos se eligen por un identificador opaco, nunca por ruta
   (`StagedDownloads`).
+- Destino «Automático» (opción por defecto de «Guardar en»): MeTube guarda cada descarga en una
+  carpeta con el nombre del sitio de origen (`OUTPUT_TEMPLATE*` de `compose.downloads.yaml`:
+  `Youtube/título.ext`, `Youtube/lista/título.ext`, `Youtube/canal/título.ext`). Un vídeo de
+  YouTube va a **Vídeos › YouTube** (y su lista o canal) de quien guarda, que aparece en Jellyfin;
+  las carpetas que falten se crean y una ya existente con ese nombre se reutiliza. Audio, otros
+  sitios o quien no tenga carpeta Vídeos: al inicio de Mis archivos. La tabla muestra antes de
+  guardar dónde irá cada archivo, y se puede elegir otra carpeta.
+  Lo descargado antes de este cambio sigue en la raíz de la espera y va al inicio (o elige Vídeos a
+  mano). CI descarga un vídeo real con MeTube y comprueba que queda en la carpeta de su sitio.
+- «Volver a Multisuite»: la pasarela añade a la barra de MeTube el mismo botón que en Música,
+  Lectura y Vídeo (`docker/downloads-proxy/public/downloads.mjs`); lleva a la portada del portal.
 - La carpeta de espera es el volumen Docker `multisuite-downloads` (lo crea Make), montado en MeTube
   y en el portal (`deploy/compose.portal-downloads.example.yaml`); nunca una ruta del host.
 

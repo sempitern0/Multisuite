@@ -15,8 +15,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      UI_PAGES: /dashboard,/files,/admin/downloads,/services/downloads
-      UI_EXPECT: /dashboard=Resumen de administración|/admin/downloads=cancion.mp3|/services/downloads=Continuar a Descargas
+      UI_PAGES: /dashboard,/files,/files/folder/1,/files/folder/4,/admin/downloads,/services/downloads
+      UI_EXPECT: /dashboard=Resumen de administración|/files=Conectadas con servicios|/files/folder/1=Conectada con Música|/files/folder/4=Facturas 2026|/admin/downloads=Vídeos › YouTube|/services/downloads=Continuar a Descargas
     steps:
       - uses: actions/checkout@v4
         with:
@@ -36,12 +36,14 @@ jobs:
           npm ci
           npm run build
           cp .env.example .env
-          staging="$RUNNER_TEMP/staging" && mkdir -p "$staging/Lista" && printf 'ID3%04000d' 0 > "$staging/cancion.mp3" && printf 'ID3%0900d' 0 > "$staging/Lista/otra con un nombre bastante largo para un móvil.mp3"
+          staging="$RUNNER_TEMP/staging" && mkdir -p "$staging/Lista" && printf 'ID3%04000d' 0 > "$staging/cancion.mp3" && printf 'ID3%0900d' 0 > "$staging/Lista/otra con un nombre bastante largo para un móvil.mp3" && mkdir -p "$staging/Youtube" && printf 'video' > "$staging/Youtube/Viaje por la costa norte con un título largo.mp4"
           { echo "APP_LOCALE=es"; echo "PORTAL_DOWNLOADS_ENABLED=true"; echo "PORTAL_DOWNLOADS_URL=http://127.0.0.1:8084"; echo "DOWNLOADS_STAGING_PATH=$staging"; } >> .env
           php artisan key:generate
           touch database/database.sqlite
           php artisan migrate --seed --force
           php artisan tinker --execute="App\Models\User::query()->update(['role' => 'owner']);"
+          # Folders 1-4: Música and Vídeos connected (tiles, band), Trabajo › Facturas 2026 (panel tree).
+          php artisan tinker --execute="\$u = App\Models\User::first(); foreach ([['Música', 'music', null], ['Vídeos', 'videos', null], ['Trabajo', null, null], ['Facturas 2026', null, 3]] as [\$n, \$l, \$p]) { (new App\Models\Folder)->forceFill(['user_id' => \$u->id, 'parent_id' => \$p, 'name' => \$n, 'media_link' => \$l])->save(); }"
           php artisan serve --host=127.0.0.1 --port=8001 > "$RUNNER_TEMP/server.log" 2>&1 &
           cp ../tests/design/serve.cjs ../tests/design/pages.cjs "$RUNNER_TEMP/"
           node "$RUNNER_TEMP/serve.cjs" &

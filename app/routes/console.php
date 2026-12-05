@@ -21,6 +21,9 @@ Schedule::command('portal:files-purge')->dailyAt('03:30')->withoutOverlapping();
 // Vídeo browser sessions idle for 30 days (docs/JELLYFIN.md).
 Schedule::command('portal:video-sessions-prune')->dailyAt('03:50')->withoutOverlapping();
 
+// Files moved into or out of a connected folder that were too large to convert at once.
+Schedule::command('portal:files-rezone')->everyMinute()->withoutOverlapping(120)->runInBackground();
+
 // Long ZIP builds run in the background so other schedules are not delayed.
 Schedule::command('portal:exports-run')->everyMinute()->withoutOverlapping()->runInBackground();
 // Assistant audit rows older than 90 days (docs/MCP.md).

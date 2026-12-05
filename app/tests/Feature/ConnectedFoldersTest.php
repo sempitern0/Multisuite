@@ -12,10 +12,13 @@ use App\Services\Files\ConnectedFolders;
 use App\Services\Files\MediaLibrary;
 use App\Services\Files\PersonalFiles;
 use App\Services\Storage\StorageReservations;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
+use Livewire\Livewire;
 use RuntimeException;
+use Tests\Concerns\ReadsEncryptedFiles;
 use Tests\Concerns\UsesFilePages;
 use Tests\Concerns\UsesPrivateStorage;
 use Tests\TestCase;
@@ -27,7 +30,7 @@ use Tests\TestCase;
  */
 class ConnectedFoldersTest extends TestCase
 {
-    use RefreshDatabase, UsesFilePages, UsesPrivateStorage;
+    use ReadsEncryptedFiles, RefreshDatabase, UsesFilePages, UsesPrivateStorage;
 
     protected function setUp(): void
     {
@@ -170,6 +173,123 @@ class ConnectedFoldersTest extends TestCase
         $this->assertFileDoesNotExist($blob);
         $this->assertSame([], glob($this->media($account, 'libros').'/*'));
         $this->assertSame(0, UserStorageQuota::findOrFail($this->owner->id)->used_bytes);
+    }
+
+    public function test_moving_into_and_out_of_a_connected_folder_stores_the_file_again_for_its_new_place(): void
+    {
+        $account = $this->account($this->owner, 'reading');
+        app(ConnectedFolders::class)->ensure($this->owner);
+        $books = $this->connected($this->owner, 'books');
+        $files = app(PersonalFiles::class);
+        $inbox = $files->createFolder($this->owner, null, 'Pendientes');
+        $first = "%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n";
+        $second = "%PDF-1.4\n2 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n";
+        $this->withoutDefer();
+        $this->upload($this->owner, 'tomo.pdf', $first, $inbox->id)->assertOk();
+        $this->upload($this->owner, 'tomo.pdf', $second, $inbox->id)->assertOk(); // The first becomes a version.
+        $entry = $this->entry('tomo.pdf');
+        $version = UserFile::where('version_of_id', $entry->id)->sole();
+        $blob = fn (UserFile $file): string => $this->root.'/.multisuite-private/'.$file->upload_id.'.blob';
+        $this->assertNotNull(PrivateUpload::findOrFail($entry->upload_id)->cipher);
+
+        // Into «Libros»: unencrypted for Komga/Kavita, versions included, then mirrored.
+        $this->assertSame(['moved' => 1, 'renamed' => 0, 'pending' => 0], $files->move($this->owner, [$entry->id], [], $books->id));
+        foreach ([[$entry, $second], [$version, $first]] as [$file, $body]) {
+            $upload = PrivateUpload::findOrFail($file->upload_id);
+            $this->assertSame(['books', null, false], [$upload->media_link, $upload->cipher, (bool) $upload->zone_pending]);
+            $this->assertSame($body, file_get_contents($blob($file)));
+            $this->assertSame(0644, fileperms($blob($file)) & 0777);
+        }
+        app(MediaLibrary::class)->sync($this->owner);
+        $mirrored = $this->media($account, 'libros').'/_lectura-'.$entry->id.'/tomo.pdf'; // Loose books get their own directory.
+        $this->assertFileExists($mirrored);
+        $this->assertSame(fileinode($blob($entry)), fileinode($mirrored));
+        $used = UserStorageQuota::findOrFail($this->owner->id)->used_bytes;
+
+        // Back to the root: encrypted again and gone from the service.
+        $files->move($this->owner, [$entry->id], [], null);
+        $upload = PrivateUpload::findOrFail($entry->upload_id);
+        $this->assertSame([null, 0600], [$upload->media_link, fileperms($blob($entry)) & 0777]);
+        $this->assertNotNull($upload->cipher);
+        $this->assertSame($second, $this->decrypted($blob($entry), 'file:'.$entry->upload_id));
+        app(MediaLibrary::class)->sync($this->owner);
+        $this->assertFileDoesNotExist($mirrored);
+        $this->assertSame($used, UserStorageQuota::findOrFail($this->owner->id)->used_bytes, 'Moving never changes the quota.');
+
+        // A whole folder, over the size handled at once: converted later by portal:files-rezone.
+        config(['nas.export_sync_max_bytes' => 1]);
+        $entry->refresh();
+        $files->move($this->owner, [$entry->id], [], $inbox->id);
+        $this->assertSame(['moved' => 1, 'renamed' => 0, 'pending' => 2], $files->move($this->owner, [], [$inbox->id], $books->id));
+        $this->assertTrue((bool) PrivateUpload::findOrFail($entry->upload_id)->zone_pending);
+        $this->assertNotNull(PrivateUpload::findOrFail($entry->upload_id)->cipher, 'Still the old bytes until converted.');
+        $this->artisan('portal:files-rezone')->assertSuccessful();
+        $upload = PrivateUpload::findOrFail($entry->upload_id);
+        $this->assertSame(['books', null, false], [$upload->media_link, $upload->cipher, (bool) $upload->zone_pending]);
+        $this->assertSame($second, file_get_contents($blob($entry)));
+        app(MediaLibrary::class)->sync($this->owner);
+        $this->assertFileExists($this->media($account, 'libros').'/Pendientes/tomo.pdf');
+    }
+
+    public function test_move_rules_keep_each_person_in_their_own_tree(): void
+    {
+        app(ConnectedFolders::class)->ensure($this->owner);
+        $files = app(PersonalFiles::class);
+        $work = $files->createFolder($this->owner, null, 'Trabajo');
+        $child = $files->createFolder($this->owner, $work->id, '2026');
+        $other = $files->createFolder($this->owner, null, 'Otra');
+        $files->createFolder($this->owner, $other->id, 'Trabajo');
+        $this->upload($this->owner, 'nota.txt', 'uno', $work->id)->assertOk();
+        $this->upload($this->owner, 'nota.txt', 'dos', $other->id)->assertOk();
+        $note = UserFile::where('folder_id', $work->id)->where('name', 'nota.txt')->sole();
+        $stranger = User::factory()->create();
+        $theirs = $files->createFolder($stranger, null, 'Suya');
+
+        $refused = function (callable $move, string $message) {
+            try {
+                $move();
+                $this->fail('Move accepted: '.$message);
+            } catch (RuntimeException $exception) {
+                $this->assertStringContainsString($message, $exception->getMessage());
+            }
+        };
+        $refused(fn () => $files->move($this->owner, [], [$work->id], $child->id), 'dentro de sí misma');
+        $refused(fn () => $files->move($this->owner, [], [$work->id], $work->id), 'dentro de sí misma');
+        $refused(fn () => $files->move($this->owner, [], [$this->connected($this->owner, 'music')->id], $other->id), 'conectada');
+        $refused(fn () => $files->move($this->owner, [], [$work->id], $other->id), 'Ya existe una carpeta');
+        try {
+            $files->move($this->owner, [$note->id], [], $theirs->id);
+            $this->fail('Moved into another person\'s folder.');
+        } catch (ModelNotFoundException) {
+            $this->addToAssertionCount(1);
+        }
+        try {
+            $files->move($stranger, [$note->id], [], null);
+            $this->fail('Moved another person\'s file.');
+        } catch (RuntimeException $exception) {
+            $this->assertStringContainsString('no es tuyo', $exception->getMessage());
+        }
+
+        // Depth: a two-level branch cannot go where it would exceed the limit.
+        $deep = null;
+        for ($i = 1; $i < PersonalFiles::MAX_DEPTH; $i++) {
+            $deep = $files->createFolder($this->owner, $deep?->id, 'Nivel '.$i);
+        }
+        $refused(fn () => $files->move($this->owner, [], [$work->id], $deep?->id), 'máximo');
+
+        // A taken file name gets a numbered copy; nothing changes for the stranger.
+        $this->assertSame(['moved' => 1, 'renamed' => 1, 'pending' => 0], $files->move($this->owner, [$note->id], [], $other->id));
+        $this->assertSame(['nota (2).txt', $other->id], [$note->fresh()?->name, $note->fresh()?->folder_id]);
+        $this->assertSame(0, UserFile::where('user_id', $stranger->id)->count());
+
+        // From Mis archivos: selection + destination, errors next to the destination.
+        Livewire::actingAs($this->owner)->test('pages::files.index')
+            ->set('selectedFolders', [$child->id])->set('moveTarget', (string) $other->id)->call('moveSelected')
+            ->assertHasNoErrors()->assertSet('selectedFolders', []);
+        $this->assertSame($other->id, $child->fresh()?->parent_id);
+        Livewire::actingAs($this->owner)->test('pages::files.index')
+            ->set('selectedFolders', [$other->id])->set('moveTarget', (string) $child->id)->call('moveSelected')
+            ->assertHasErrors('moveTarget');
     }
 
     public function test_loose_books_are_migrated_into_scannable_directories(): void

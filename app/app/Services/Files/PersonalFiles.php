@@ -5,7 +5,9 @@ namespace App\Services\Files;
 use App\Enums\FileKind;
 use App\Enums\UploadState;
 use App\Models\Folder;
+use App\Models\PrivateUpload;
 use App\Models\Publication;
+use App\Models\StorageReservation;
 use App\Models\User;
 use App\Models\UserFile;
 use App\Services\Storage\PrivateUploads;
@@ -13,6 +15,7 @@ use App\Services\Storage\StoredBlob;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use RuntimeException;
 
@@ -397,6 +400,154 @@ class PersonalFiles
         return $this->confirmed($user, 'versions')->where('user_files.version_of_id', $file->id)
             ->orderByDesc('user_files.superseded_at')->orderByDesc('user_files.id')
             ->get(['user_files.*', 'private_uploads.mime as mime', 'storage_reservations.actual_bytes as size']);
+    }
+
+    /**
+     * «Mover a…»: current files and folders of a person into another of their folders (null =
+     * the root). Same rules as creating there: their own folders only, never a folder into itself
+     * or below itself, the depth limit, nothing proposed or published for everyone, and connected
+     * folders themselves stay where they are. A file name already taken gets a numbered copy; a
+     * folder name already taken stops the move. Files that change between a connected folder and
+     * an ordinary one are marked to be stored again for their new place (PrivateUploads::rezone):
+     * up to NAS_EXPORT_SYNC_MAX_BYTES at once, the rest by portal:files-rezone in the background.
+     *
+     * @param  list<int>  $fileIds
+     * @param  list<int>  $folderIds
+     * @return array{moved: int, renamed: int, pending: int}
+     */
+    public function move(User $user, array $fileIds, array $folderIds, ?int $targetId): array
+    {
+        $result = DB::transaction(function () use ($user, $fileIds, $folderIds, $targetId): array {
+            User::whereKey($user->id)->lockForUpdate()->firstOrFail();
+            $target = $this->folder($user, $targetId);
+            $targetZone = $this->connected->of($target);
+            $targetDepth = count($this->breadcrumbs($target));
+            $folders = Folder::where('user_id', $user->id)->whereIn('id', $folderIds)->lockForUpdate()->get();
+            $files = UserFile::where('user_id', $user->id)->whereIn('id', $fileIds)->lockForUpdate()->get();
+            if ($folders->count() !== count(array_unique($folderIds)) || $files->count() !== count(array_unique($fileIds))) {
+                throw new RuntimeException('Algún elemento ya no existe o no es tuyo.');
+            }
+            $ancestors = array_map(fn (Folder $folder): int => $folder->id, $this->breadcrumbs($target));
+            $moved = 0;
+            $renamed = 0;
+            $uploads = [];
+            foreach ($folders as $folder) {
+                if ($folder->isConnected()) {
+                    throw new RuntimeException('«'.$folder->name.'» está conectada con un servicio y no se puede mover.');
+                }
+                if (in_array($folder->id, $ancestors, true)) {
+                    throw new RuntimeException('No se puede mover «'.$folder->name.'» dentro de sí misma.');
+                }
+                if ($folder->parent_id === $target?->id) {
+                    continue;
+                }
+                [$subtree, $height] = $this->subtree($user, $folder);
+                if ($targetDepth + $height > self::MAX_DEPTH) {
+                    throw new RuntimeException('Al mover «'.$folder->name.'» se superaría el máximo de '.self::MAX_DEPTH.' niveles de carpetas.');
+                }
+                $this->assertFreeFolderName($user, $target?->id, $folder->name, $folder->id);
+                // Within the same kind of place the files keep how they are stored (like a rename).
+                if ($this->connected->of($folder) !== $targetZone) {
+                    foreach (UserFile::where('user_id', $user->id)->whereIn('folder_id', $subtree)->whereNull('trashed_at')->get() as $file) {
+                        $this->assertMovable($file, $targetZone);
+                        $uploads = [...$uploads, ...$this->uploadsOf($file)];
+                    }
+                }
+                $folder->parent_id = $target?->id;
+                $folder->save();
+                $moved++;
+            }
+            foreach ($files as $file) {
+                if (! $file->isCurrent()) {
+                    throw new RuntimeException('Solo se pueden mover archivos que no estén en la papelera.');
+                }
+                if ($file->folder_id === $target?->id) {
+                    continue;
+                }
+                $this->assertNotShared($file);
+                $from = $this->connected->of($this->folder($user, $file->folder_id));
+                if ($from !== $targetZone) {
+                    $this->assertMovable($file, $targetZone);
+                    $uploads = [...$uploads, ...$this->uploadsOf($file)];
+                }
+                $name = $this->freeFileName($user, $target?->id, $file->name, $file->id);
+                $renamed += $name === $file->name ? 0 : 1;
+                $file->name = $name;
+                $file->folder_id = $target?->id;
+                $file->save();
+                $moved++;
+            }
+            if ($uploads !== []) {
+                PrivateUpload::whereIn('id', $uploads)->update(['zone_pending' => true, 'zone_target' => $targetZone]);
+            }
+
+            return ['moved' => $moved, 'renamed' => $renamed, 'uploads' => array_values(array_unique($uploads))];
+        });
+        // Small moves are stored again right away; larger ones by the scheduler (portal:files-rezone).
+        $pending = $result['uploads'];
+        $bytes = (int) StorageReservation::whereIn('id', $pending)->sum('actual_bytes');
+        if ($pending !== [] && $bytes <= (int) config('nas.export_sync_max_bytes', 52428800)) {
+            $left = [];
+            foreach ($pending as $key) {
+                try {
+                    $this->uploads->rezone($key);
+                } catch (RuntimeException $exception) {
+                    // The move stands; portal:files-rezone retries the conversion.
+                    Log::warning('files.rezone_deferred', ['upload' => $key, 'reason' => $exception->getMessage()]);
+                    $left[] = $key;
+                }
+            }
+            $pending = $left;
+        }
+        $this->media->changed($user);
+
+        return ['moved' => $result['moved'], 'renamed' => $result['renamed'], 'pending' => count($pending)];
+    }
+
+    /**
+     * Ids of the folder and every folder below it, and how many levels the branch spans.
+     *
+     * @return array{list<int>, int}
+     */
+    private function subtree(User $user, Folder $folder): array
+    {
+        $ids = [$folder->id];
+        $level = [$folder->id];
+        $height = 1;
+        while ($level !== [] && $height <= 32) {
+            $level = array_values(array_map('intval', Folder::where('user_id', $user->id)->whereIn('parent_id', $level)->pluck('id')->all()));
+            if ($level !== []) {
+                $ids = [...$ids, ...$level];
+                $height++;
+            }
+        }
+
+        return [$ids, $height];
+    }
+
+    /** A file entering or leaving a connected folder: its type must be accepted where it goes. */
+    private function assertMovable(UserFile $file, ?string $zone): void
+    {
+        $this->assertNotShared($file);
+        $upload = $file->upload()->firstOrFail();
+        if ($upload->state !== UploadState::Ready->value) {
+            throw new RuntimeException('«'.$file->name.'» aún se está subiendo: muévelo cuando termine.');
+        }
+        $allowed = [...(array) config('nas.allowed_mimes', []), ...($zone === null ? [] : ConnectedFolders::definition($zone)['mimes'])];
+        if (! in_array((string) $upload->mime, $allowed, true)) {
+            $where = $zone === null ? 'una carpeta normal' : 'la carpeta '.ConnectedFolders::definition($zone)['name'];
+            throw new RuntimeException('«'.$file->name.'» no se puede guardar en '.$where.' por su tipo.');
+        }
+    }
+
+    /**
+     * The file and its earlier versions: they are stored the same way.
+     *
+     * @return list<string>
+     */
+    private function uploadsOf(UserFile $file): array
+    {
+        return [(string) $file->upload_id, ...array_values(array_map('strval', UserFile::where('version_of_id', $file->id)->pluck('upload_id')->all()))];
     }
 
     /** Moves a current file (and, implicitly, its versions) to the trash. Bytes stay counted. */

@@ -10,3 +10,8 @@
 **/storage/framework/cache/*
 **/storage/framework/sessions/*
 **/storage/framework/views/*
+# Never in a release image: the Vite dev-server marker (it would point pages at a dev server),
+# development data and local server state.
+**/public/hot
+/app/storage/app/
+/local/

@@ -55,3 +55,20 @@ for script in ("Makefile", "scripts/reset-project.sh", "scripts/reset-project.ps
         and "'dev','workers'" not in text, script + " keeps a fixed profile list"
 assert "--profile '*' down --volumes" in (root / "scripts/reset-project.sh").read_text()
 print("Teardown covers every Compose profile.")
+
+# The host override joins the portal's files when each command runs (scripts/compose-host.sh):
+# on a fresh clone `make up` generates it after reading the Makefile, and must still apply it.
+import shutil
+with tempfile.TemporaryDirectory() as directory:
+    project = Path(directory)
+    shutil.copy(root / "compose.yaml", project)
+    (project / "scripts").mkdir()
+    shutil.copy(root / "scripts" / "compose-host.sh", project / "scripts")
+    render = lambda: json.loads(subprocess.check_output(
+        ["sh", "scripts/compose-host.sh", "config", "--format", "json"], cwd=project, env=env, text=True))
+    assert "user" not in render()["services"]["app"] or render()["services"]["app"]["user"] != "4242:4242"
+    (project / "compose.override.yaml").write_text("services:\n  app:\n    user: \"4242:4242\"\n")
+    assert render()["services"]["app"]["user"] == "4242:4242"
+make = (root / "Makefile").read_text(encoding="utf-8")
+assert "DC := sh scripts/compose-host.sh $(DC_FILES)" in make and "wildcard compose.override.yaml" not in make
+print("The host override applies from the first make up.")

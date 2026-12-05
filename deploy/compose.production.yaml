@@ -1,0 +1,51 @@
+# Production mode (docs/ENVIRONMENTS.md § Producción): applied by Make when production.env exists, right after
+# compose.yaml and the host override and before the service overlays and compose.nas.yaml, so
+# those keep adding their networks, volumes and settings. The portal runs from images built on
+# this server by `make prod-build` (code, Composer dependencies and compiled assets inside the
+# image, APP_DEBUG=false) instead of the mounted source. Development tools never start, and no
+# port is published beyond loopback: people enter through the private network (docs/VPN.md).
+x-production: &production
+  image: multisuite-app:${MULTISUITE_RELEASE:?run make prod-build first}
+  # Same owner as the NAS folders that make nas-apply prepares (DEV_UID:DEV_GID in .env).
+  user: "${DEV_UID:-1000}:${DEV_GID:-1000}"
+  env_file: ["${MULTISUITE_APP_ENV_FILE:-./app.production.env}"]
+  environment:
+    APP_ENV: production
+    APP_DEBUG: "false"
+  volumes: !override
+    - app-storage:/var/www/html/storage
+  restart: unless-stopped
+services:
+  app:
+    <<: *production
+    build: !reset null  # in each service: some Compose versions drop tags inside merged anchors
+    depends_on:
+      postgres: {condition: service_healthy}
+  worker:
+    <<: *production
+    build: !reset null  # in each service: some Compose versions drop tags inside merged anchors
+    profiles: !reset []
+  scheduler:
+    <<: *production
+    build: !reset null  # in each service: some Compose versions drop tags inside merged anchors
+    profiles: !reset []
+  web:
+    image: multisuite-web:${MULTISUITE_RELEASE:?run make prod-build first}
+    volumes: !override
+      - app-storage:/var/www/html/storage:ro
+    restart: unless-stopped
+  postgres:
+    profiles: !reset []
+    restart: unless-stopped
+  # Development and administration tools: only with a profile production never enables.
+  composer: {profiles: !override [development-only]}
+  node: {profiles: !override [development-only]}
+  caddy-local: {profiles: !override [development-only]}
+  mailpit: {profiles: !override [development-only]}
+  pgweb: {profiles: !override [development-only]}
+  phpmyadmin: {profiles: !override [development-only]}
+  adminer: {profiles: !override [development-only]}
+  mariadb: {profiles: !override [development-only]}
+  mysql: {profiles: !override [development-only]}
+volumes:
+  app-storage:
