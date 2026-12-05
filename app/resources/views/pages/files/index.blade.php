@@ -53,6 +53,9 @@ new #[Title('Mis archivos')] class extends Component {
     /** @var list<int|string> */
     public array $selectedFolders = [];
 
+    /** «Mover a…» destination: '' = the root, otherwise one of the person's folder ids. */
+    public string $moveTarget = '';
+
     public function mount(?int $folderId = null): void
     {
         $this->folderId = $folderId;
@@ -296,6 +299,54 @@ new #[Title('Mis archivos')] class extends Component {
         });
     }
 
+    /** «Mover a…» destinations: the root and every folder of the person, by path. */
+    #[Computed]
+    public function moveTargets(): array
+    {
+        $options = [];
+        foreach (app(PersonalFiles::class)->folderPaths(Auth::user()) as $id => $path) {
+            $options[(string) $id] = $path;
+        }
+        asort($options);
+
+        return ['' => 'Mis archivos (inicio)'] + $options;
+    }
+
+    /** Selected files and folders into another of the person's folders (PersonalFiles::move). */
+    public function moveSelected(PersonalFiles $files): void
+    {
+        $this->throttle('files');
+        $data = $this->validate([
+            'selectedFiles' => ['array', 'max:500'],
+            'selectedFiles.*' => ['integer'],
+            'selectedFolders' => ['array', 'max:500'],
+            'selectedFolders.*' => ['integer'],
+            'moveTarget' => ['nullable', 'string', 'regex:/^\d*$/'],
+        ]);
+        $fileIds = array_values(array_unique(array_map('intval', $data['selectedFiles'])));
+        $folderIds = array_values(array_unique(array_map('intval', $data['selectedFolders'])));
+        abort_if($fileIds === [] && $folderIds === [], 422);
+        $user = Auth::user();
+        foreach ($fileIds as $id) {
+            Gate::authorize('update', $files->file($user, $id));
+        }
+        $target = ($data['moveTarget'] ?? '') === '' ? null : (int) $data['moveTarget'];
+        $result = DomainErrors::guard('moveTarget', fn () => $files->move($user, $fileIds, $folderIds, $target));
+        $this->selectedFiles = [];
+        $this->selectedFolders = [];
+        $this->moveTarget = '';
+        unset($this->listing, $this->navigation, $this->moveTargets);
+        $this->dispatch('ui-dialog-close', name: 'move');
+        $message = $result['moved'] === 1 ? '1 elemento movido' : $result['moved'].' elementos movidos';
+        if ($result['renamed'] > 0) {
+            $message .= '; '.($result['renamed'] === 1 ? 'uno se ha renombrado' : $result['renamed'].' se han renombrado').' porque ya había otro con el mismo nombre';
+        }
+        if ($result['pending'] > 0) {
+            $message .= '. Los archivos grandes tardarán unos minutos en aparecer en su servicio';
+        }
+        $this->toast($message);
+    }
+
     public function export(string $scope, FileExports $exports): void
     {
         $this->throttle('file-exports');
@@ -400,13 +451,14 @@ new #[Title('Mis archivos')] class extends Component {
             <x-ui::selection-bar :show="$selected.' > 0'">
                 <span class="ui-selection-count" x-text="(n => n === 1 ? '1 elemento seleccionado' : n + ' elementos seleccionados')({{ $selected }})"></span>
                 <x-ui::button variant="secondary" size="sm" icon="archive" wire:click="export('selection')">Descargar en ZIP</x-ui::button>
+                <x-ui::button variant="secondary" size="sm" icon="folder" x-on:click="$dispatch('ui-dialog-open', 'move')">Mover a…</x-ui::button>
                 @if ($this->connection === null && ! $l['searching'])
                     {{-- Outside connected folders nothing can go to everyone: say where it works instead of hiding it. --}}
                     <x-ui::confirm :title="$deciding ? 'Publicar para todos' : 'Proponer para todos'" cancel-label="Entendido">
                         <x-slot:trigger>
                             <x-ui::button variant="secondary" size="sm" icon="share" x-bind:disabled="$wire.selectedFiles.length === 0">{{ $deciding ? 'Publicar para todos' : 'Proponer para todos' }}</x-ui::button>
                         </x-slot:trigger>
-                        Solo se comparten con todos los archivos de tus carpetas conectadas (Música, Libros, Cómics, Vídeos…), porque es ahí donde los ven los servicios. Abre esa carpeta, o busca el archivo, y selecciónalo desde allí. Si el archivo está en otra carpeta, súbelo a la conectada: mover archivos entre carpetas aún no está disponible.
+                        Solo se comparten con todos los archivos de tus carpetas conectadas (Música, Libros, Cómics, Vídeos…), porque es ahí donde los ven los servicios. Abre esa carpeta, o busca el archivo, y selecciónalo desde allí. Si está en otra carpeta, muévelo primero con «Mover a…».
                         <x-slot:action></x-slot:action>
                     </x-ui::confirm>
                 @else
@@ -545,6 +597,17 @@ new #[Title('Mis archivos')] class extends Component {
             <x-ui::actions>
                 <x-ui::button variant="ghost" x-on:click="$dispatch('ui-dialog-close', 'new-folder')">Cancelar</x-ui::button>
                 <x-ui::button type="submit" icon="plus">Crear carpeta</x-ui::button>
+            </x-ui::actions>
+        </x-ui::form>
+    </x-ui::dialog>
+
+    <x-ui::dialog name="move" title="Mover a…" x-on:close="$wire.set('moveTarget', '')">
+        <x-ui::form wire:submit="moveSelected">
+            <x-ui::select name="moveTarget" label="Carpeta de destino" :options="$this->moveTargets" wire:model="moveTarget" :value="$moveTarget"
+                help="Al pasar a una carpeta conectada (Música, Libros, Cómics, Vídeos) los archivos dejan de cifrarse para que su servicio pueda leerlos; al sacarlos de ella vuelven a cifrarse. Las carpetas conectadas no se mueven." />
+            <x-ui::actions>
+                <x-ui::button variant="ghost" x-on:click="$dispatch('ui-dialog-close', 'move')">Cancelar</x-ui::button>
+                <x-ui::button type="submit" icon="folder">Mover</x-ui::button>
             </x-ui::actions>
         </x-ui::form>
     </x-ui::dialog>

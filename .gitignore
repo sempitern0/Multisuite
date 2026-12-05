@@ -68,6 +68,7 @@ yarn-error.log*
 /compose.override.yaml
 # Real disks prepared on the server by make nas-apply
 /compose.nas.yaml
+/compose.media.*.yaml
 /.foundry-host-override.*
 /.foundry-host.json
 
@@ -81,3 +82,4 @@ yarn-error.log*
 /vpn.secrets.env
 
 s01-report.json
+/production.env

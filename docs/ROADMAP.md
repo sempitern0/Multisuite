@@ -34,7 +34,6 @@ Para cada uno: licencia, mantenimiento, consumo, autenticación, puertos, volúm
 
 ## S04a — Puente Mis archivos → servicios (fusionado en PR #36)
 - [ ] QA del usuario: subir un MP3, un EPUB y un CBZ a sus carpetas, verlos en Navidrome y Komga con su cuenta, comprobar que otra persona no los ve y que la papelera los retira.
-- [ ] Producción con discos reales: generar el montaje de `.multisuite-media/{servicio}` como `/personal` en los compose de cada servicio (hoy solo en desarrollo) → P05.
 
 ## S04b — Publicación para todos (PR #47)
 - [ ] QA del usuario: proponer una canción y un libro, publicarlos, verlos con otra cuenta en Navidrome y Komga, retirar y eliminar (STORAGE.md § Publicación para todos).
@@ -50,13 +49,11 @@ Para cada uno: licencia, mantenimiento, consumo, autenticación, puertos, volúm
 - [ ] Entrada web sin segundo inicio de sesión (proxy/identidad central) sin romper clientes móviles.
 
 ## P05 — Producción y operación familiar
-- [ ] Release adaptada: variables completas, imágenes fijadas, datos separados por entorno; servicios tras entrada privada sin herramientas de desarrollo.
-- [ ] Copia programada fuera del host con restauración ensayada (S05.1 ya implementado).
+- [ ] Primera instalación en el servidor real con el modo producción (ENVIRONMENTS.md § Producción): `make prod-init`, `nas-apply`, `prod-build`, `up`, entrada por VPN y `make nas-backup-schedule` con destino externo; anotar lo que falle.
+- [ ] Fijar por digest las imágenes de los servicios; healthcheck HTTP del portal en producción.
 - [ ] Piloto con dos personas y dispositivos; medir disco/CPU/RAM/tráfico.
-- [ ] Primer `make up`/`make build` en un clon nuevo: `DC_FILES` se calcula al leer el Makefile, antes de que `environment.sh` genere `compose.override.yaml`, así que las órdenes `$(DC)` de esa primera ejecución no lo incluyen (se corrige solo en la siguiente). Resolverlo como en Laravel Foundry (`scripts/compose.sh`, lista calculada al ejecutar cada orden).
 
 ## Mis archivos y almacenamiento
-- [ ] Mover archivos y carpetas entre carpetas.
 - [ ] Quitar ubicación y datos del dispositivo de los vídeos (MP4/MOV) con ExifTool, sin recodificar.
 - [ ] Reconciliar archivos ausentes o corruptos y reservas sin subida asociada (tras verificación física).
 - [ ] Copia entre discos con reserva en destino, verificación y borrado del origen tras confirmar.
