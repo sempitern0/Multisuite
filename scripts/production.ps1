@@ -1,4 +1,4 @@
-# Production mode on this server (docs/ENVIRONMENTS.md § Producción). POSIX twin and details: scripts/production.sh.
+﻿# Production mode on this server (docs/ENVIRONMENTS.md § Producción). POSIX twin and details: scripts/production.sh.
 #   powershell -File scripts/production.ps1 init|build
 param([Parameter(Mandatory = $true)][ValidateSet('init', 'build')][string]$Action)
 $ErrorActionPreference = 'Stop'

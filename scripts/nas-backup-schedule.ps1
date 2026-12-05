@@ -1,4 +1,4 @@
-# Daily `make nas-backup` and a weekly restore rehearsal with the Windows Task Scheduler.
+﻿# Daily `make nas-backup` and a weekly restore rehearsal with the Windows Task Scheduler.
 # POSIX twin (crontab) and details: scripts/nas-backup-schedule.sh.
 #   powershell -File scripts/nas-backup-schedule.ps1 install|remove|show [-Time HH:MM] [-Yes]
 param(
